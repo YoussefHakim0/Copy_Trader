@@ -21,6 +21,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app.core.config import get_settings
+from app.core.logging_setup import register_secret
 
 NONCE_SIZE = 12  # bytes, standard for AES-GCM
 TAG_SIZE = 16  # bytes, AES-GCM authentication tag
@@ -103,7 +104,9 @@ class KeyRing:
     def decrypt(self, secret: EncryptedSecret, context: str) -> str:
         version = secret.key_version
         dek = _open(self._kek(version), secret.wrapped_data_key, _key_aad(context, version))
-        return _open(AESGCM(dek), secret.ciphertext, _data_aad(context)).decode("utf-8")
+        plaintext = _open(AESGCM(dek), secret.ciphertext, _data_aad(context)).decode("utf-8")
+        register_secret(plaintext)  # from now on, this value is masked in all logs
+        return plaintext
 
     def rewrap(self, secret: EncryptedSecret, context: str) -> EncryptedSecret:
         """Key rotation: re-wrap the data key under the current master key.
