@@ -44,9 +44,9 @@ def _check_ip(ip: str | None) -> str | None:
 def _clean_value(value: Any, depth: int) -> Any:
     if value is None or isinstance(value, bool | int | float):
         return value
+    if isinstance(value, Mapping | list | tuple) and depth >= MAX_DEPTH:
+        return "[nested too deep]"
     if isinstance(value, Mapping):
-        if depth >= MAX_DEPTH:
-            return "[nested too deep]"
         return _clean_mapping(value, depth + 1)
     if isinstance(value, list | tuple):
         return [_clean_value(v, depth + 1) for v in list(value)[:MAX_LIST_ITEMS]]

@@ -22,7 +22,7 @@ from app.core.totp import begin_setup, confirm_setup
 from app.models import Base, User
 from app.services.auth import LoginDenied, log_in
 from app.services.users import create_user
-from tests.test_auth_api import EMAIL, GOOD, make_settings
+from tests.helpers import EMAIL, GOOD, make_settings
 from tests.test_migrations import ENGINE
 
 pytestmark = pytest.mark.skipif(ENGINE is None, reason="PostgreSQL is not running")

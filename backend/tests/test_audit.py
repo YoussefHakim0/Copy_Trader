@@ -47,6 +47,14 @@ def test_nested_details_are_cleaned(session):
     assert entry.details == {"order": {"symbol": "XAUUSD", "token": MASK}}
 
 
+def test_deeply_nested_lists_do_not_crash(session):
+    deep = []
+    for _ in range(3000):
+        deep = [deep]
+    entry = record(session, actor="system", action="test.event", details={"list": deep})
+    assert "nested too deep" in str(entry.details)
+
+
 def test_long_strings_are_truncated(session):
     entry = record(session, actor="system", action="test.event", details={"text": "x" * 2000})
     assert len(entry.details["text"]) < 600

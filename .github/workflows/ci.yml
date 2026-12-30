@@ -1,0 +1,52 @@
+# Runs on every push and pull request: style and security rules, tests, known vulnerabilities.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read # this job can never change the repository
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # Pinned to exact versions, so nobody can swap the code behind a version name
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install -r requirements-dev.txt
+
+      # TEST-ONLY values, made up fresh for each run and thrown away afterwards.
+      # Never put real secrets here. Nothing listens on port 1, so tests that need the
+      # real PostgreSQL skip themselves.
+      - name: Generate test-only settings
+        run: |
+          python - >> "$GITHUB_ENV" <<'PY'
+          import base64, secrets
+          print("APP_ENV=test")
+          print("DATABASE_URL=postgresql+psycopg://test-only:" + secrets.token_hex(16) + "@127.0.0.1:1/test")
+          print("REDIS_URL=redis://:" + secrets.token_hex(16) + "@127.0.0.1:1/0")
+          print("SESSION_SECRET=test-only-" + secrets.token_hex(32))
+          print("MASTER_KEY=" + base64.b64encode(secrets.token_bytes(32)).decode())
+          PY
+
+      - name: Ruff
+        run: ruff check .
+
+      - name: Tests
+        run: pytest
+
+      - name: Known vulnerabilities
+        run: pip-audit

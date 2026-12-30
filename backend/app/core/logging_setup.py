@@ -14,36 +14,50 @@ import logging
 import re
 import threading
 from collections.abc import Iterator
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from app.core.config import Settings, get_settings
 
 MASK = "***"
 MIN_LITERAL_LEN = 6  # shorter values would mask normal words
 
-_SENSITIVE_KEY = (
-    r"(?:[\w-]*(?:password|passwd|secret|token|api[_-]?key|apikey|private[_-]?key"
-    r"|master[_-]?key)[\w-]*|pwd|otp|totp|authorization)"
+MAX_LOG_CHARS = 20_000  # one log entry, including its traceback
+
+# Speed matters here: outsiders control part of the logs (e.g. the address they request).
+# Every pattern below reads a piece of text once and never goes back over it. "++" and "*+"
+# mean "don't go back", and (?<!...) allows a match to start only at the start of a word.
+_SENSITIVE_WORDS = (
+    r"password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|master[_-]?key"
+    r"|authorization|credential|cookie|totp|otp[_-]code|session[_-]id|copier_session"
+)
+_SENSITIVE_KEY = rf"(?<![\w-])(?=[\w-]*?(?:{_SENSITIVE_WORDS})|(?:pwd|otp)(?![\w-]))[\w-]++"
+
+_KEY_VALUE = re.compile(
+    rf"(?P<key>{_SENSITIVE_KEY}[\"']?\s*+[:=]\s*+)"
+    r"(?:"
+    # a value in quotes: everything up to the closing quote
+    r"(?P<open>b?(?P<q>[\"']))(?:\\.|(?!(?P=q))[^\\\n])*+(?P<close>(?P=q)?)"
+    # no quotes: also the words after it, up to a separator or the next "name="
+    r"|[^\"'\s,&;}]++(?:[ \t]++(?![\w-]++[\"']?\s*+[:=])[^\"'\s,&;}]++)*+"
+    r")",
+    re.IGNORECASE,
 )
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Bearer / Basic auth values: "Bearer abc.def" -> "Bearer ***"
-    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9\-._~+/]+=*"), r"\1 " + MASK),
+    (re.compile(r"(?i)\b(bearer|basic)\s++[A-Za-z0-9\-._~+/]++=*+"), r"\1 " + MASK),
     # JSON Web Tokens
-    (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"), MASK),
+    (
+        re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]++\.[A-Za-z0-9_-]++\.[A-Za-z0-9_-]++"),
+        MASK,
+    ),
     # Passwords in URLs: scheme://user:password@host -> scheme://user:***@host
-    (
-        re.compile(r"(?P<pre>[a-zA-Z][a-zA-Z0-9+.\-]*://[^:/@\s]*:)[^@\s/]+@"),
-        r"\g<pre>" + MASK + "@",
-    ),
-    # key=value, key: value, "key": "value" for sensitive key names
-    (
-        re.compile(
-            rf"(?i)(?P<key>[\"']?\b{_SENSITIVE_KEY}\b[\"']?\s*[:=]\s*)(?P<q>[\"']?)[^\"'\s,&;}}]+"
-        ),
-        r"\g<key>\g<q>" + MASK,
-    ),
+    (re.compile(r"(?P<pre>://[^:/@\s]*+:)[^@\s]{1,256}+@"), r"\g<pre>" + MASK + "@"),
 ]
+
+
+def _mask_value(match: re.Match[str]) -> str:
+    return f"{match['key']}{match['open'] or ''}{MASK}{match['close'] or ''}"
 
 
 class Redactor:
@@ -67,7 +81,7 @@ class Redactor:
                 text = text.replace(literal, MASK)
         for pattern, replacement in _PATTERNS:
             text = pattern.sub(replacement, text)
-        return text
+        return _KEY_VALUE.sub(_mask_value, text)
 
 
 class RedactingFormatter(logging.Formatter):
@@ -78,7 +92,9 @@ class RedactingFormatter(logging.Formatter):
         self._redactor = redactor
 
     def format(self, record: logging.LogRecord) -> str:
-        return self._redactor.redact(super().format(record))
+        text = self._redactor.redact(super().format(record))
+        # Shorten after masking: half a secret would no longer be recognised
+        return text if len(text) <= MAX_LOG_CHARS else text[:MAX_LOG_CHARS] + "...[truncated]"
 
 
 # One shared redactor for the whole app
@@ -94,7 +110,9 @@ def secrets_from_settings(settings: Settings) -> Iterator[str | None]:
     yield settings.master_key.get_secret_value()
     yield settings.session_secret.get_secret_value()
     for url in (settings.database_url, settings.redis_url):
-        yield urlsplit(url.get_secret_value()).password
+        password = urlsplit(url.get_secret_value()).password
+        yield password
+        yield unquote(password) if password else None  # "p%40ss" in the URL means "p@ss"
     if settings.telegram_bot_token:
         yield settings.telegram_bot_token.get_secret_value()
 
@@ -119,11 +137,11 @@ def setup_logging(level: str = "INFO", settings: Settings | None = None) -> None
         uv_logger = logging.getLogger(name)
         uv_logger.handlers.clear()
         uv_logger.propagate = True
-       
-       
-_SENSITIVE_KEY_RE = re.compile(rf"(?i)^(?:{_SENSITIVE_KEY})$")
+
+
+_SENSITIVE_KEY_RE = re.compile(_SENSITIVE_KEY, re.IGNORECASE)
 
 
 def is_sensitive_key(name: str) -> bool:
     """True for key names like 'password', 'api_key', 'ctrader_token'."""
-    return bool(_SENSITIVE_KEY_RE.match(name))       
+    return bool(_SENSITIVE_KEY_RE.fullmatch(name))

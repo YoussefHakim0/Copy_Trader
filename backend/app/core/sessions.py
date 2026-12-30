@@ -1,7 +1,7 @@
 """Login sessions, stored server-side in Redis.
 
 The browser gets a random 256-bit token in a cookie. Redis only stores the token's
-SHA-256 hash, so someone who can read Redis still can't log in with what they find.
+SHA-256 fingerprint, so someone who can read Redis still can't log in with what they find.
 
 A session ends after SESSION_IDLE_MINUTES without activity, and always after 12 hours.
 Never log a token.
@@ -10,6 +10,7 @@ Never log a token.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import secrets
 import time
@@ -23,10 +24,6 @@ KEY_PREFIX = "session:"
 
 def _now() -> float:
     return time.time()
-
-
-def session_key(token: str) -> str:
-    return KEY_PREFIX + hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -49,56 +46,59 @@ def credential_tag(password_hash: str) -> str:
     return hashlib.sha256(password_hash.encode("utf-8")).hexdigest()
 
 
-def _start(redis: Redis, data: SessionData, idle_seconds: int) -> str:
-    token = secrets.token_urlsafe(32)  # 32 bytes = 256 random bits
-    lifetime = min(idle_seconds, max(int(data.expires_at - _now()), 1))
-    redis.set(session_key(token), json.dumps(asdict(data)), ex=lifetime)
-    return token
+class SessionStore:
+    def __init__(self, redis: Redis, secret: str, idle_seconds: int) -> None:
+        self._redis = redis
+        self._secret = secret.encode("utf-8")
+        self._idle_seconds = idle_seconds
 
+    def key(self, token: str) -> str:
+        """The Redis key: a SHA-256 fingerprint of the token, keyed with SESSION_SECRET.
 
-def create_session(redis: Redis, user_id: int, credential: str, idle_seconds: int) -> str:
-    """Start a session after a login (with a 2FA code). Returns the token for the cookie."""
-    now = _now()
-    data = SessionData(user_id, now + ABSOLUTE_MAX_SECONDS, now, credential)
-    return _start(redis, data, idle_seconds)
+        Without the secret, someone who can write to Redis can't make up a session.
+        """
+        return KEY_PREFIX + hmac.new(self._secret, token.encode("utf-8"), "sha256").hexdigest()
 
+    def _start(self, data: SessionData) -> str:
+        token = secrets.token_urlsafe(32)  # 32 bytes = 256 random bits
+        lifetime = min(self._idle_seconds, max(int(data.expires_at - _now()), 1))
+        self._redis.set(self.key(token), json.dumps(asdict(data)), ex=lifetime)
+        return token
 
-def load_session(redis: Redis, token: str, idle_seconds: int) -> SessionData | None:
-    """Return the session and restart the idle timer, or None if the session is over."""
-    key = session_key(token)
-    raw = redis.get(key)
-    if raw is None:
-        return None
-    try:
-        data = SessionData(**json.loads(raw))
-    except TypeError:  # saved by an older version of the app: log in again
-        redis.delete(key)
-        return None
-    remaining = int(data.expires_at - _now())
-    if remaining <= 0:
-        redis.delete(key)
-        return None
-    # expire() does nothing if the key is gone, so it can't revive a logged-out session
-    if not redis.expire(key, min(idle_seconds, remaining)):
-        return None
-    return data
+    def create(self, user_id: int, credential: str) -> str:
+        """Start a session after a login (with a 2FA code). Returns the token for the cookie."""
+        now = _now()
+        return self._start(SessionData(user_id, now + ABSOLUTE_MAX_SECONDS, now, credential))
 
+    def load(self, token: str) -> SessionData | None:
+        """Return the session and restart the idle timer, or None if the session is over."""
+        key = self.key(token)
+        raw = self._redis.get(key)
+        if raw is None:
+            return None
+        try:
+            data = SessionData(**json.loads(raw))
+        except TypeError:  # saved by an older version of the app: log in again
+            self._redis.delete(key)
+            return None
+        remaining = int(data.expires_at - _now())
+        if remaining <= 0:
+            self._redis.delete(key)
+            return None
+        # expire() does nothing if the key is gone, so it can't revive a logged-out session
+        if not self._redis.expire(key, min(self._idle_seconds, remaining)):
+            return None
+        return data
 
-def mark_2fa_confirmed(redis: Redis, token: str, data: SessionData) -> None:
-    updated = replace(data, totp_confirmed_at=_now())
-    # xx: only if the session still exists. keepttl: leave the idle timer alone
-    redis.set(session_key(token), json.dumps(asdict(updated)), xx=True, keepttl=True)
+    def mark_2fa_confirmed(self, token: str, data: SessionData) -> None:
+        updated = replace(data, totp_confirmed_at=_now())
+        # xx: only if the session still exists. keepttl: leave the idle timer alone
+        self._redis.set(self.key(token), json.dumps(asdict(updated)), xx=True, keepttl=True)
 
+    def renew(self, token: str, data: SessionData, credential: str) -> str:
+        """Swap the token after a password change. The 12-hour limit does not start again."""
+        self.delete(token)
+        return self._start(replace(data, credential=credential))
 
-def renew_session(
-    redis: Redis, token: str, data: SessionData, credential: str, idle_seconds: int
-) -> str:
-    """Swap the token after a password change. The 12-hour limit does not start again."""
-    redis.delete(session_key(token))
-    return _start(redis, replace(data, credential=credential), idle_seconds)
-
-
-def delete_session(redis: Redis, token: str) -> int | None:
-    """End the session. Returns its user id, or None if there was no such session."""
-    raw = redis.getdel(session_key(token))
-    return None if raw is None else json.loads(raw)["user_id"]
+    def delete(self, token: str) -> None:
+        self._redis.delete(self.key(token))

@@ -1,137 +1,44 @@
 import base64
 import json
-import os
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
 
-import fakeredis
-import pyotp
 import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from redis import ConnectionError as RedisConnectionError
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy import select
 
 from app.api.deps import SESSION_COOKIE
+from app.cli import unlock_user
 from app.core import sessions
 from app.core.config import Settings, get_settings
-from app.core.crypto import KeyRing, get_keyring
 from app.core.db import get_sessionmaker
 from app.core.passwords import needs_rehash, verify_password
-from app.core.redis_client import get_redis
-from app.core.totp import begin_setup, confirm_setup
+from app.core.totp import begin_setup
 from app.main import app
-from app.models import AuditLog, AuditResult, Base, User
+from app.models import AuditLog, AuditResult
 from app.services import auth
 from app.services.users import create_user
-
-EMAIL = "me@example.com"
-GOOD = "correct-Horse-battery-42"
-CSRF = {"X-Requested-With": "copier"}
-INVALID = {"detail": "invalid login"}
-
-
-def make_settings(**overrides) -> Settings:
-    values = {
-        "database_url": "postgresql+psycopg://copier:pw-abc123@127.0.0.1:5432/copier",
-        "redis_url": "redis://:pw-abc123@127.0.0.1:6379/0",
-        "session_secret": secrets.token_urlsafe(48),
-        "master_key": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "app_env": "test",
-        "session_idle_minutes": 30,
-        "login_max_attempts": 5,
-        "login_lockout_minutes": 15,
-        "login_ip_max_attempts": 10,
-        "login_ip_window_minutes": 15,
-        "cookie_secure": False,  # the test client talks plain HTTP
-    }
-    return Settings(_env_file=None, **(values | overrides))
-
-
-@pytest.fixture
-def db():
-    engine = create_engine(
-        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
-    )
-    Base.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
-    engine.dispose()
-
-
-@pytest.fixture
-def ring():
-    return KeyRing({1: os.urandom(32)}, current_version=1)
-
-
-@pytest.fixture
-def redis():
-    return fakeredis.FakeRedis()
-
-
-@pytest.fixture
-def client(db, ring, redis):
-    settings = make_settings()
-    app.dependency_overrides = {
-        get_settings: lambda: settings,
-        get_keyring: lambda: ring,
-        get_redis: lambda: redis,
-        get_sessionmaker: lambda: sessionmaker(db.get_bind(), expire_on_commit=False),
-    }
-    yield TestClient(app, headers=CSRF, client=("203.0.113.7", 50000))
-    app.dependency_overrides = {}
-
-
-@pytest.fixture
-def secret(db, ring):
-    """Creates the user with 2FA on, and returns the 2FA secret."""
-    user = create_user(db, EMAIL, GOOD)
-    secret = begin_setup(db, user, ring)
-    earlier = time.time() - 300
-    assert confirm_setup(db, user, pyotp.TOTP(secret).at(int(earlier)), ring, now=earlier)
-    db.commit()
-    return secret
-
-
-def good_code(secret):
-    return pyotp.TOTP(secret).now()
-
-
-def wrong_code(secret):
-    now = int(time.time())
-    near = {pyotp.TOTP(secret).at(now + 30 * i) for i in range(-3, 4)}
-    return next(c for c in (f"{n:06d}" for n in range(10)) if c not in near)
-
-
-def login(client, code, email=EMAIL, password=GOOD, **kwargs):
-    body = {"email": email, "password": password, "totp_code": code}
-    return client.post("/auth/login", json=body, **kwargs)
-
-
-def get_user(db) -> User:
-    db.expire_all()
-    return db.scalars(select(User)).one()
-
-
-def forget_used_codes(db):
-    """Lets a test log in twice without waiting 30 seconds for a new code."""
-    get_user(db).totp_last_used_step = None
-    db.commit()
-
-
-def audit(db, action="auth.login"):
-    db.expire_all()
-    query = select(AuditLog).where(AuditLog.action == action).order_by(AuditLog.id)
-    return db.scalars(query).all()
-
-
-def denied_reasons(db):
-    return [e.details["reason"] for e in audit(db) if e.result == AuditResult.DENIED]
-
+from tests.helpers import (
+    CSRF,
+    EMAIL,
+    GOOD,
+    INVALID,
+    NEW,
+    audit,
+    change,
+    confirm,
+    denied_reasons,
+    forget_used_codes,
+    get_user,
+    good_code,
+    login,
+    make_settings,
+    wrong_code,
+)
 
 # --- logging in ---
 
@@ -240,6 +147,16 @@ def test_success_resets_the_failure_counter(client, db, secret):
     assert get_user(db).failed_login_count == 0
 
 
+def test_unlock_command_ends_the_lockout(client, db, secret, monkeypatch):
+    for _ in range(5):
+        login(client, "", password="wrong-password")
+    factory = app.dependency_overrides[get_sessionmaker]
+    monkeypatch.setattr(unlock_user, "get_sessionmaker", factory)
+    assert unlock_user.main() == 0
+    assert [e.actor for e in audit(db, "auth.unlock")] == ["system"]
+    assert login(client, good_code(secret)).status_code == 200
+
+
 # --- rate limit per IP ---
 
 
@@ -292,19 +209,19 @@ def test_logout_ends_the_session(client, db, redis, secret):
     assert client.get("/auth/me").status_code == 401
 
 
-def test_logout_without_session_is_harmless(client, db):
-    assert client.post("/auth/logout").status_code == 204
+def test_logout_without_session(client, db):
+    assert client.post("/auth/logout").status_code == 401
     assert audit(db, "auth.logout") == []
 
 
-def test_every_login_gets_a_new_token(client, db, redis, secret):
+def test_every_login_gets_a_new_token(client, db, redis, store, secret):
     login(client, good_code(secret))
     first = client.cookies[SESSION_COOKIE]
     forget_used_codes(db)
     login(client, good_code(secret))
     second = client.cookies[SESSION_COOKIE]
     assert first != second
-    assert redis.keys("session:*") == [sessions.session_key(second).encode()]
+    assert redis.keys("session:*") == [store.key(second).encode()]
 
 
 def test_redis_never_holds_the_token(client, redis, secret):
@@ -411,37 +328,6 @@ def test_logs_and_audit_never_contain_secrets(client, db, secret, caplog):
 
 # --- step-up: a fresh 2FA code for sensitive actions ---
 
-NEW = "another-Good-passphrase-77"
-
-
-@pytest.fixture
-def logged_in(client, db, secret):
-    """A logged-in browser that may use the current 2FA code again."""
-    assert login(client, good_code(secret)).status_code == 200
-    forget_used_codes(db)
-    return client
-
-
-@pytest.fixture
-def later(monkeypatch):
-    """Moves the session clock forward."""
-
-    def move(seconds):
-        now = time.time() + seconds
-        monkeypatch.setattr(sessions, "_now", lambda: now)
-
-    return move
-
-
-def confirm(client, code, **kwargs):
-    return client.post("/auth/confirm-2fa", json={"totp_code": code}, **kwargs)
-
-
-def change(client, current=GOOD, new=NEW, **kwargs):
-    body = {"current_password": current, "new_password": new}
-    return client.post("/auth/change-password", json=body, **kwargs)
-
-
 def results(db, action):
     return [(e.result, e.details.get("reason")) for e in audit(db, action)]
 
@@ -523,7 +409,7 @@ def test_confirm_and_change_need_a_session(client, secret):
 # --- changing the password ---
 
 
-def test_password_change_ends_all_other_sessions(logged_in, db, redis, secret):
+def test_password_change_ends_all_other_sessions(logged_in, db, store, secret):
     other = TestClient(app, headers=CSRF, client=("203.0.113.7", 50001))
     assert login(other, good_code(secret)).status_code == 200
     old_token = logged_in.cookies[SESSION_COOKIE]
@@ -539,7 +425,7 @@ def test_password_change_ends_all_other_sessions(logged_in, db, redis, secret):
     other.cookies.set(SESSION_COOKIE, old_token)  # a stolen copy of the old cookie
     assert other.get("/auth/me").status_code == 401
     # a login with the old password that was still being handled during the change
-    late = sessions.create_session(redis, 1, old_tag, 1800)
+    late = store.create(1, old_tag)
     other.cookies.clear()
     other.cookies.set(SESSION_COOKIE, late)
     assert other.get("/auth/me").status_code == 401
@@ -582,9 +468,9 @@ def test_step_up_routes_need_the_csrf_header(logged_in, db, secret):
     assert verify_password(get_user(db).password_hash, GOOD)
 
 
-def test_session_from_an_older_app_version_must_log_in_again(client, redis, secret):
+def test_session_from_an_older_app_version_must_log_in_again(client, redis, store, secret):
     old = json.dumps({"user_id": 1, "expires_at": time.time() + 3600})
-    redis.set(sessions.session_key("old-token"), old, ex=1800)
+    redis.set(store.key("old-token"), old, ex=1800)
     client.cookies.set(SESSION_COOKIE, "old-token")
     assert client.get("/auth/me").status_code == 401
 

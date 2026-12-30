@@ -15,7 +15,7 @@ from app.core.crypto import KeyRing, get_keyring
 from app.core.db import get_sessionmaker
 from app.core.rate_limit import count_attempt, undo_attempt
 from app.core.redis_client import get_redis
-from app.core.sessions import SessionData, credential_tag, delete_session, load_session
+from app.core.sessions import SessionData, SessionStore, credential_tag
 from app.models import AuditResult, User
 
 SESSION_COOKIE = "copier_session"
@@ -49,6 +49,15 @@ def get_client_ip(request: Request) -> str | None:
 ClientIpDep = Annotated[str | None, Depends(get_client_ip)]
 
 
+def get_session_store(redis: RedisDep, settings: SettingsDep) -> SessionStore:
+    return SessionStore(
+        redis, settings.session_secret.get_secret_value(), settings.session_idle_minutes * 60
+    )
+
+
+SessionStoreDep = Annotated[SessionStore, Depends(get_session_store)]
+
+
 @dataclass(frozen=True)
 class CurrentLogin:
     user: User
@@ -56,16 +65,14 @@ class CurrentLogin:
     token: str = field(repr=False)  # never print it
 
 
-def get_current_login(
-    request: Request, redis: RedisDep, db: DbDep, settings: SettingsDep
-) -> CurrentLogin:
+def get_current_login(request: Request, sessions: SessionStoreDep, db: DbDep) -> CurrentLogin:
     """The user plus their session. Answers 401 without a valid session."""
     token = request.cookies.get(SESSION_COOKIE)
-    data = load_session(redis, token, settings.session_idle_minutes * 60) if token else None
+    data = sessions.load(token) if token else None
     user = db.get(User, data.user_id) if data else None
     if user is None or data.credential != credential_tag(user.password_hash):
         if data:
-            delete_session(redis, token)  # the password was changed since this login
+            sessions.delete(token)  # the password was changed since this login
         raise HTTPException(status_code=401, detail="not logged in")
     return CurrentLogin(user=user, session=data, token=token)
 

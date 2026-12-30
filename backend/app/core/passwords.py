@@ -7,12 +7,17 @@ it returns False, so callers can't accidentally leak why a login failed.
 from __future__ import annotations
 
 from functools import lru_cache
+from threading import BoundedSemaphore
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
 # Argon2id with the RFC 9106 "low memory" profile: 64 MiB, 3 passes, 4 lanes
 _hasher = PasswordHasher()
+
+# Each check uses 64 MiB, so many logins at once could fill the memory: the rest must wait
+MAX_PARALLEL_CHECKS = 4
+_slots = BoundedSemaphore(MAX_PARALLEL_CHECKS)
 
 MIN_LENGTH = 12
 MAX_LENGTH = 128  # an upper limit stops huge inputs from being used to slow the server
@@ -51,14 +56,16 @@ def check_password_strength(password: str, email: str | None = None) -> None:
 def hash_password(password: str) -> str:
     if not password or len(password) > MAX_LENGTH:
         raise ValueError(f"password must be 1-{MAX_LENGTH} characters")
-    return _hasher.hash(password)
+    with _slots:
+        return _hasher.hash(password)
 
 
 def verify_password(password_hash: str, password: str) -> bool:
     if not password or len(password) > MAX_LENGTH:
         return False
     try:
-        return _hasher.verify(password_hash, password)
+        with _slots:
+            return _hasher.verify(password_hash, password)
     except (VerificationError, InvalidHashError):
         return False
 
@@ -71,6 +78,11 @@ def needs_rehash(password_hash: str) -> bool:
 @lru_cache
 def _dummy_hash() -> str:
     return _hasher.hash("dummy-password-used-only-for-timing")
+
+
+def warm_up() -> None:
+    """Prepare the dummy hash at startup, so the first unknown email isn't slower."""
+    _dummy_hash()
 
 
 def spend_verify_time(password: str) -> None:

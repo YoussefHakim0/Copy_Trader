@@ -14,20 +14,14 @@ from app.api.deps import (
     CurrentUserDep,
     DbDep,
     KeyRingDep,
-    RedisDep,
+    SessionStoreDep,
     SettingsDep,
     require_recent_2fa,
 )
 from app.core.audit import record
 from app.core.config import Settings
 from app.core.passwords import WeakPasswordError
-from app.core.sessions import (
-    create_session,
-    credential_tag,
-    delete_session,
-    mark_2fa_confirmed,
-    renew_session,
-)
+from app.core.sessions import credential_tag
 from app.services.auth import LoginDenied, change_password, confirm_2fa, log_in
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -70,7 +64,7 @@ def login(
     request: Request,
     response: Response,
     db: DbDep,
-    redis: RedisDep,
+    sessions: SessionStoreDep,
     ring: KeyRingDep,
     settings: SettingsDep,
     ip: ClientIpDep,
@@ -93,10 +87,8 @@ def login(
         raise HTTPException(status_code=401, detail="invalid login") from None
 
     if old_token := request.cookies.get(SESSION_COOKIE):
-        delete_session(redis, old_token)  # this browser gets a new session instead
-    token = create_session(
-        redis, user.id, credential_tag(user.password_hash), settings.session_idle_minutes * 60
-    )
+        sessions.delete(old_token)  # this browser gets a new session instead
+    token = sessions.create(user.id, credential_tag(user.password_hash))
     _set_session_cookie(response, token, settings)
     return UserResponse(email=user.email)
 
@@ -106,7 +98,7 @@ def confirm_2fa_code(
     body: ConfirmRequest,
     login: CurrentLoginDep,
     db: DbDep,
-    redis: RedisDep,
+    sessions: SessionStoreDep,
     ring: KeyRingDep,
     settings: SettingsDep,
     ip: ClientIpDep,
@@ -130,7 +122,7 @@ def confirm_2fa_code(
         # Not 401: the dashboard would think the session is over
         raise HTTPException(status_code=400, detail="invalid code") from None
     guard.uncount()
-    mark_2fa_confirmed(redis, login.token, login.session)
+    sessions.mark_2fa_confirmed(login.token, login.session)
 
 
 @router.post("/change-password", status_code=204)
@@ -139,7 +131,7 @@ def change_own_password(
     login: Annotated[CurrentLogin, Depends(require_recent_2fa())],
     response: Response,
     db: DbDep,
-    redis: RedisDep,
+    sessions: SessionStoreDep,
     settings: SettingsDep,
     ip: ClientIpDep,
     guard: AttemptGuardDep,
@@ -165,31 +157,23 @@ def change_own_password(
         guard.denied("auth.password_change", "weak_password", actor=actor, user_id=user_id)
         raise HTTPException(status_code=400, detail=str(weak)) from None
     guard.uncount()
-    token = renew_session(
-        redis,
-        login.token,
-        login.session,
-        credential_tag(user.password_hash),
-        settings.session_idle_minutes * 60,
-    )
+    token = sessions.renew(login.token, login.session, credential_tag(user.password_hash))
     _set_session_cookie(response, token, settings)
 
 
 @router.post("/logout", status_code=204)
 def logout(
-    request: Request,
+    login: CurrentLoginDep,
     response: Response,
     db: DbDep,
-    redis: RedisDep,
+    sessions: SessionStoreDep,
     settings: SettingsDep,
     ip: ClientIpDep,
 ) -> None:
-    token = request.cookies.get(SESSION_COOKIE)
-    user_id = delete_session(redis, token) if token else None
-    if user_id is not None:
-        name = f"user:{user_id}"
-        record(db, actor=name, action="auth.logout", target=name, ip=ip)
-        db.commit()
+    sessions.delete(login.token)
+    name = f"user:{login.session.user_id}"
+    record(db, actor=name, action="auth.logout", target=name, ip=ip)
+    db.commit()
     response.delete_cookie(
         SESSION_COOKIE, path="/", secure=settings.cookie_secure, httponly=True, samesite="strict"
     )

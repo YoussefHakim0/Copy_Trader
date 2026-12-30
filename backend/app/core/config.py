@@ -25,7 +25,8 @@ class Settings(BaseSettings):
     )
 
     # General
-    app_env: Literal["dev", "test", "prod"] = "dev"
+    # Required: forgetting it on the real server must not silently mean "dev"
+    app_env: Literal["dev", "test", "prod"]
     app_name: str = "Trade Copier"
 
     # Infrastructure
@@ -33,7 +34,7 @@ class Settings(BaseSettings):
     redis_url: SecretStr
 
     # Security
-    session_secret: SecretStr
+    session_secret: SecretStr  # keys the fingerprints of session tokens in Redis
     master_key: SecretStr  # base64, 32 bytes; encrypts broker secrets (step 6)
     session_idle_minutes: int = Field(default=30, ge=5, le=240)
     login_max_attempts: int = Field(default=5, ge=3, le=20)

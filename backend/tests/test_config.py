@@ -12,6 +12,7 @@ GOOD_SESSION_SECRET = secrets.token_urlsafe(48)
 
 def make(drop: str | None = None, **overrides: str) -> Settings:
     values = {
+        "app_env": "test",
         "database_url": "postgresql+psycopg://copier:pw-abc123@127.0.0.1:5432/copier",
         "redis_url": "redis://:pw-abc123@127.0.0.1:6379/0",
         "session_secret": GOOD_SESSION_SECRET,
@@ -28,7 +29,9 @@ def test_valid_settings_load():
     assert len(s.master_key_bytes()) == 32
 
 
-@pytest.mark.parametrize("field", ["database_url", "redis_url", "session_secret", "master_key"])
+@pytest.mark.parametrize(
+    "field", ["app_env", "database_url", "redis_url", "session_secret", "master_key"]
+)
 def test_missing_required_field_fails(field, monkeypatch):
     monkeypatch.delenv(field.upper(), raising=False)
     with pytest.raises(ValidationError):
