@@ -61,7 +61,14 @@ def make_account(**overrides) -> Account:
 
 
 def test_all_tables_are_defined():
-    assert set(Base.metadata.tables) == {"users", "accounts", "account_secrets", "audit_log"}
+    assert set(Base.metadata.tables) == {
+        "users",
+        "accounts",
+        "account_secrets",
+        "audit_log",
+        "master_orders",
+        "child_orders",
+    }
 
 
 def test_new_account_is_disabled_and_disconnected(session):

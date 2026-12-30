@@ -14,7 +14,8 @@ give complete file contents, exact paths and exact commands, and the expected ou
 - Frontend (later): React + Vite + TypeScript
 - backend/app/core: config, crypto (envelope AES-256-GCM), logging_setup (redaction),
   audit, passwords (Argon2id), totp (2FA codes), sessions, rate_limit, db, redis_client
-- backend/app/models: users, accounts, account_secrets, audit_log (append-only)
+- backend/app/models: users, accounts, account_secrets, audit_log (append-only),
+  master_orders (the trade), child_orders (its copy on one account)
 - backend/app/api: routes (auth, health), middleware (headers, size limits, errors) and deps (use CurrentUserDep on every route that needs login)
 - backend/app/connectors: base (BrokerConnector interface, Decimal only, SL required), simulated
   (pretend broker for tests). A new connector must pass BrokerContract in tests/test_connectors.py
@@ -45,7 +46,8 @@ Done: 1-15 (setup, config, Docker, encryption, log redaction, models, migrations
 audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
 login API with Redis sessions, lockout, IP rate limit, CSRF header,
 2FA re-confirm + password change, security suite + GitHub CI),
-17 (connector interface + simulated broker), 24 (sizing). 367 tests passing.
+17 (connector interface + simulated broker), 24 (sizing), 25 (order models). 405 tests passing.
+Sizing rule: each account uses its own setting; one on the master order replaces it for that trade.
 On hold: rest of 16-22 broker connector, until MT5 or cTrader is chosen (demo first).
 Next: rest of 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.

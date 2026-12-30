@@ -5,11 +5,16 @@ from app.models.base import Base
 from app.models.enums import (
     AccountStatus,
     AuditResult,
+    ChildOrderStatus,
+    MasterOrderStatus,
+    OrderSide,
+    OrderType,
     Platform,
     Program,
     SecretKind,
     SizingMode,
 )
+from app.models.order import ChildOrder, MasterOrder
 from app.models.user import User
 
 __all__ = [
@@ -20,6 +25,12 @@ __all__ = [
     "AuditLog",
     "AuditResult",
     "Base",
+    "ChildOrder",
+    "ChildOrderStatus",
+    "MasterOrder",
+    "MasterOrderStatus",
+    "OrderSide",
+    "OrderType",
     "Platform",
     "Program",
     "SecretKind",

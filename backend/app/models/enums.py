@@ -38,3 +38,32 @@ class AuditResult(StrEnum):
     OK = "ok"
     DENIED = "denied"
     ERROR = "error"
+
+
+class OrderSide(StrEnum):
+    BUY = "buy"
+    SELL = "sell"
+
+
+class OrderType(StrEnum):
+    MARKET = "market"  # the only one for now
+
+
+class MasterOrderStatus(StrEnum):
+    PENDING = "pending"  # saved, nothing sent yet
+    DISPATCHING = "dispatching"  # being copied to the accounts
+    COMPLETED = "completed"
+    PARTIALLY_FAILED = "partially_failed"  # some accounts have the trade, some don't
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ChildOrderStatus(StrEnum):
+    PENDING = "pending"
+    BLOCKED = "blocked"  # refused by our own rules, never sent
+    QUEUED = "queued"  # allowed, waiting to be sent
+    SENT = "sent"  # on its way: the broker's answer is not known yet
+    FILLED = "filled"
+    REJECTED = "rejected"  # refused by the broker
+    FAILED = "failed"  # a technical problem
+    CLOSED = "closed"  # the position was closed again

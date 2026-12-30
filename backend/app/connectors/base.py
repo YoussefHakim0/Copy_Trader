@@ -19,6 +19,8 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol, runtime_checkable
 
+from app.models.enums import OrderSide
+
 CLIENT_ORDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -69,9 +71,7 @@ def _now() -> datetime:
 # --- data ---
 
 
-class Side(StrEnum):
-    BUY = "buy"
-    SELL = "sell"
+Side = OrderSide  # the same enum as in the database, so buy is always the same buy
 
 
 class OrderStatus(StrEnum):
