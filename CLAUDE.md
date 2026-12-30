@@ -1,0 +1,42 @@
+# Trade Copier: project memory for Claude
+
+## What this is
+A personal trade copier: I place one trade in a dashboard, and it is copied to all my
+own The5ers prop-firm accounts, with each account's rules enforced before any order is
+sent. Single user (me). Security comes first: this code controls real money.
+
+## Me
+Beginner, on Windows 11, PowerShell, VS Code. Explain what and why in plain words,
+give complete file contents, exact paths and exact commands, and the expected output.
+
+## Stack and layout
+- Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16, Redis (Docker)
+- Frontend (later): React + Vite + TypeScript
+- backend/app/core: config, crypto (envelope AES-256-GCM), logging_setup (redaction),
+  audit, passwords (Argon2id), db, redis_client
+- backend/app/models: users, accounts, account_secrets, audit_log (append-only)
+- backend/app/services, backend/app/cli, backend/migrations, backend/tests
+- deploy/docker-compose.dev.yml: local Postgres + Redis on 127.0.0.1 only
+
+## Where commands run
+- From trade-copier/backend with .venv active: pytest, ruff, alembic, uvicorn, python -m ...
+- From trade-copier: git, docker compose
+- Start DB: docker compose -f deploy/docker-compose.dev.yml --env-file backend/.env up -d
+
+## Rules
+- Never read, print, edit or commit backend/.env, keys or passwords. Never put secrets in code or logs.
+- I type all passwords myself (e.g. python -m app.cli.create_user). Never ask me for one in chat.
+- Every step: write code + tests, run ruff check . and pytest (all must pass, run pytest normally,
+  not in parallel), run alembic check if models changed, then commit and push with a clear message.
+- Safe defaults: accounts start disabled; risk checks block, never warn-only.
+- Respect The5ers rules: SL on every order, no hedging across accounts, no Bootcamp-to-
+  Bootcamp copying, news blackout for High Stakes, $500K copy cap. Never copy other people.
+- Ask before deleting anything, changing the database schema, or touching git history.
+
+## Plan (49 steps), progress
+Done: 1-11 (setup, config, Docker, encryption, log redaction, models, migrations,
+audit log, Argon2id passwords + single-user CLI). 90 tests passing.
+Next: 12 2FA (TOTP), 13 login API (sessions, lockout), 14 2FA re-confirm,
+15 security tests, 16-22 broker connector (MT5 or cTrader, demo first),
+23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
+43-49 deployment and careful go-live.

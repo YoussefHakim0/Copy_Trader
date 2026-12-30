@@ -68,11 +68,6 @@ class Redactor:
         for pattern, replacement in _PATTERNS:
             text = pattern.sub(replacement, text)
         return text
-    _SENSITIVE_KEY_RE = re.compile(rf"(?i)^(?:{_SENSITIVE_KEY})$")
-
-    def is_sensitive_key(name: str) -> bool:
-        """True for key names like 'password', 'api_key', 'ctrader_token'."""
-        return bool(_SENSITIVE_KEY_RE.match(name))
 
 
 class RedactingFormatter(logging.Formatter):
