@@ -2,6 +2,7 @@
 pythonpath = ["."]
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
+markers = ["mt5: needs an open MT5 demo terminal and MT5_INTEGRATION=1 (Windows only)"]
 
 [tool.ruff]
 line-length = 100

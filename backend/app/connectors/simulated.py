@@ -159,6 +159,8 @@ class SimulatedConnector:
             equity=self._balance + open_profit,
             currency=self._currency,
             leverage=self._leverage,
+            is_demo=True,
+            is_hedging=True,
         )
 
     async def get_symbol_spec(self, symbol: str) -> SymbolSpec:

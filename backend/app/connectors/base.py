@@ -92,6 +92,9 @@ class AccountInfo:
     equity: Decimal  # balance plus the profit of open positions
     currency: str
     leverage: int
+    # A connector that forgets these gets the careful answer
+    is_demo: bool = False  # False: real money, or not sure
+    is_hedging: bool = False  # can hold a buy and a sell of one symbol at the same time
 
     def __post_init__(self) -> None:
         require_decimal("balance", self.balance)

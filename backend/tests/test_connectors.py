@@ -1,6 +1,7 @@
 """Tests for the broker connectors.
 
-BrokerContract holds the rules every connector must follow. It only uses the
+BrokerContract holds the rules every connector must follow, and ReadOnlyContract the part
+that places no orders. They only use the
 BrokerConnector interface, so the same tests can run on a real DEMO account later:
 make a class like TestSimulatedContract with its own "broker" fixture.
 """
@@ -31,6 +32,7 @@ from app.connectors.base import (
     RejectEvent,
     Side,
 )
+from app.connectors.mt5 import MT5Connector
 from app.connectors.simulated import SimulatedConnector
 
 D = Decimal
@@ -107,7 +109,7 @@ def test_other_data_is_checked_too():
         OrderResult(status=OrderStatus.REJECTED)  # no reason
 
 
-@pytest.mark.parametrize("connector", [SimulatedConnector])
+@pytest.mark.parametrize("connector", [SimulatedConnector, MT5Connector])
 def test_connector_has_exactly_the_interface_methods(connector):
     assert issubclass(connector, BrokerConnector)
     for name, method in inspect.getmembers(BrokerConnector, inspect.isfunction):
@@ -120,14 +122,56 @@ def test_connector_has_exactly_the_interface_methods(connector):
 
 
 @pytest.mark.asyncio
-class BrokerContract:
+class ReadOnlyContract:
+    """The rules for reading. Places no orders, and it doesn't matter if positions are open.
+    A subclass provides the "broker" fixture: connected."""
+
+    symbol = "EURUSD"
+
+    async def test_account_spec_and_price(self, broker):
+        account = await broker.get_account_info()
+        assert account.balance > 0
+        assert account.equity > 0
+        assert account.currency
+        assert (await broker.get_symbol_spec(self.symbol)).symbol == self.symbol
+        price = await broker.get_price(self.symbol)
+        assert 0 < price.bid <= price.ask
+
+    async def test_spec_fits_together(self, broker):
+        spec = await broker.get_symbol_spec(self.symbol)
+        assert spec.point == D(1).scaleb(-spec.digits)
+        assert spec.volume_min <= spec.volume_max
+        assert (await broker.get_price(self.symbol)).bid % spec.point == 0
+
+    async def test_reading_an_unknown_symbol(self, broker):
+        with pytest.raises(BrokerError):
+            await broker.get_symbol_spec("NOSUCHSYMBOL")
+        with pytest.raises(BrokerError):
+            await broker.get_price("NOSUCHSYMBOL")
+
+    async def test_reading_needs_a_connection(self, broker):
+        await broker.connect()  # already connected: nothing happens
+        before = {p.position_id for p in await broker.get_positions()}
+        await broker.disconnect()
+        for read in (
+            broker.get_account_info(),
+            broker.get_symbol_spec(self.symbol),
+            broker.get_price(self.symbol),
+            broker.get_positions(),
+        ):
+            with pytest.raises(ConnectionLost):
+                await read
+        await broker.connect()
+        assert {p.position_id for p in await broker.get_positions()} == before
+
+
+@pytest.mark.asyncio
+class BrokerContract(ReadOnlyContract):
     """A subclass provides the "broker" fixture: connected, and with no open positions.
 
     On a real connection the market moves during the test, so nothing here depends on
     exact prices or profits.
     """
-
-    symbol = "EURUSD"
 
     async def order(self, broker, side=Side.BUY, steps=2, **overrides) -> OrderRequest:
         """A valid order with the SL and TP 1% away from the price."""
@@ -144,19 +188,11 @@ class BrokerContract:
         }
         return make_order(**(values | overrides))
 
-    async def test_account_spec_and_price(self, broker):
+    async def test_equity_is_the_balance_while_nothing_is_open(self, broker):
         account = await broker.get_account_info()
-        assert account.balance > 0
-        assert account.equity == account.balance  # nothing is open
-        assert (await broker.get_symbol_spec(self.symbol)).symbol == self.symbol
-        price = await broker.get_price(self.symbol)
-        assert 0 < price.bid <= price.ask
+        assert account.equity == account.balance
 
-    async def test_unknown_symbol(self, broker):
-        with pytest.raises(BrokerError):
-            await broker.get_symbol_spec("NOSUCHSYMBOL")
-        with pytest.raises(BrokerError):
-            await broker.get_price("NOSUCHSYMBOL")
+    async def test_order_for_an_unknown_symbol(self, broker):
         result = await broker.place_order(await self.order(broker, symbol="NOSUCHSYMBOL"))
         assert result.status is OrderStatus.REJECTED
 

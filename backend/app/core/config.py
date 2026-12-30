@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     # Copier: older orders are never sent (again), because the market has moved on
     order_max_age_seconds: int = Field(default=30, ge=5, le=300)
 
+    # Off: orders are only possible on demo accounts. On means REAL MONEY
+    allow_live_trading: bool = False
+
     # Alerts (optional, step 42)
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None

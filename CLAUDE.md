@@ -19,7 +19,11 @@ give complete file contents, exact paths and exact commands, and the expected ou
   master_actions (modify / partial close / close), child_actions (that action on one account)
 - backend/app/api: routes (auth, health, orders), middleware (headers, size limits, errors) and deps (use CurrentUserDep on every route that needs login)
 - backend/app/connectors: base (BrokerConnector interface, Decimal only, SL required), simulated
-  (pretend broker for tests). A new connector must pass BrokerContract in tests/test_connectors.py
+  (pretend broker for tests), mt5 (READ-ONLY so far, one terminal per process), safety
+  (ensure_trading_allowed: demo only unless ALLOW_LIVE_TRADING=true; call it before every order).
+  A new connector must pass BrokerContract in tests/test_connectors.py
+- Tests marked mt5 read from my open MT5 DEMO terminal and only run with MT5_INTEGRATION=1.
+  I start them myself
 - backend/app/copier: sizing (lots per account; pure maths, always rounds down), risk (rules as
   small functions in DEFAULT_CHECKS, kill switch in Redis), quotes, dispatch (trade -> queued child
   orders), worker (one per account; "sent" is saved BEFORE sending, never resend a "sent" order), status
@@ -58,11 +62,11 @@ Done: 1-15 (setup, config, Docker, encryption, log redaction, models, migrations
 audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
 login API with Redis sessions, lockout, IP rate limit, CSRF header,
 2FA re-confirm + password change, security suite + GitHub CI),
-17 (connector interface + simulated broker), 24 (sizing), 25 (order models),
+17 (connector interface + simulated broker), 18 (read-only MT5 connector), 24 (sizing), 25 (order models),
 26 (fan-out, queue, workers), 27 (duplicate-safe retries),
-28 (modify, partial close and close on every account). 566 tests passing.
+28 (modify, partial close and close on every account). 619 tests passing.
 Sizing rule: each account uses its own setting; one on the master order replaces it for that trade.
-On hold: rest of 16-22 broker connector, until MT5 or cTrader is chosen (demo first).
+Broker connector: MT5, demo first. Step 19 (orders on demo) comes next there, then the rest of 16-22.
 Next: rest of 23 and 29-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.
 

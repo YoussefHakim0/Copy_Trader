@@ -38,6 +38,14 @@ def test_missing_required_field_fails(field, monkeypatch):
         make(drop=field)
 
 
+def test_live_trading_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("ALLOW_LIVE_TRADING", raising=False)
+    assert make().allow_live_trading is False
+    assert make(allow_live_trading="true").allow_live_trading is True
+    with pytest.raises(ValidationError):
+        make(allow_live_trading="maybe")
+
+
 def test_placeholder_is_rejected():
     with pytest.raises(ValidationError):
         make(session_secret="change-me-change-me-change-me-change-me")
