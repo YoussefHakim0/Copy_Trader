@@ -62,11 +62,12 @@ Done: 1-15 (setup, config, Docker, encryption, log redaction, models, migrations
 audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
 login API with Redis sessions, lockout, IP rate limit, CSRF header,
 2FA re-confirm + password change, security suite + GitHub CI),
-17 (connector interface + simulated broker), 18 (read-only MT5 connector), 24 (sizing), 25 (order models),
+16 (MT5 chosen, connection check), 17 (connector interface + simulated broker),
+18 (read-only MT5 connector), 24 (sizing), 25 (order models),
 26 (fan-out, queue, workers), 27 (duplicate-safe retries),
 28 (modify, partial close and close on every account). 619 tests passing.
 Sizing rule: each account uses its own setting; one on the master order replaces it for that trade.
-Broker connector: MT5, demo first. Step 19 (orders on demo) comes next there, then the rest of 16-22.
+Broker connector: MT5, demo first. Step 19 (orders on demo) comes next there, then 20-22.
 Next: rest of 23 and 29-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.
 
