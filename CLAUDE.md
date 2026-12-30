@@ -34,9 +34,9 @@ give complete file contents, exact paths and exact commands, and the expected ou
 - Ask before deleting anything, changing the database schema, or touching git history.
 
 ## Plan (49 steps), progress
-Done: 1-11 (setup, config, Docker, encryption, log redaction, models, migrations,
-audit log, Argon2id passwords + single-user CLI). 90 tests passing.
-Next: 12 2FA (TOTP), 13 login API (sessions, lockout), 14 2FA re-confirm,
+Done: 1-12 (setup, config, Docker, encryption, log redaction, models, migrations,
+audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI). 112 tests passing.
+Next: 13 login API (sessions, lockout, refuse reused 2FA codes), 14 2FA re-confirm,
 15 security tests, 16-22 broker connector (MT5 or cTrader, demo first),
 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.

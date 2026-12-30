@@ -34,7 +34,8 @@ def main() -> int:
             print(f"Error: {exc}")
             return 1
 
-    print(f"Created user {user.id} ({user.email}). 2FA will be added in step 12.")
+    print(f"Created user {user.id} ({user.email}). Next, turn on 2FA:")
+    print("  python -m app.cli.setup_2fa")
     return 0
 
 
