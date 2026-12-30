@@ -24,6 +24,7 @@ from app.copier.risk import MODIFY_CHECKS, ModifyContext, RiskEngine
 from app.copier.sizing import close_volume
 from app.copier.status import (
     BUSY_ACTIONS,
+    OPEN_SOON,
     change_action_status,
     change_status,
     update_action_status,
@@ -58,7 +59,7 @@ _S = ChildActionStatus
 
 
 class Wait(Enum):
-    """An earlier action on the same trade isn't finished yet."""
+    """The order itself, or an earlier action on the same trade, isn't finished yet."""
 
     WAIT = "wait"
 
@@ -97,6 +98,14 @@ def number(value: Decimal | None) -> str | None:
 
 def _decimal(value: str | None) -> Decimal | None:
     return None if value is None else Decimal(value)
+
+
+def why_not_open(child: ChildOrder) -> str | None:
+    if child.status is ChildOrderStatus.FILLED:
+        return None
+    if child.status is ChildOrderStatus.CLOSED:
+        return ALREADY_CLOSED
+    return f"no open position: the order was {child.status}"
 
 
 def finish_action(
@@ -168,10 +177,10 @@ def _find_ready(
         )
         .limit(1)
     )
-    if earlier is not None:
+    if earlier is not None or child.status in OPEN_SOON:
         return Wait.WAIT
-    if child.status is not ChildOrderStatus.FILLED:
-        finish_action(session, part, _S.SKIPPED, reason=ALREADY_CLOSED)
+    if reason := why_not_open(child):
+        finish_action(session, part, _S.SKIPPED, reason=reason)
         session.commit()
         return None
     return child, part
@@ -335,8 +344,9 @@ def mark_unfinished_actions_as_unknown(
             mark_action_unknown(factory, part_id, "found after a crash or restart")
 
 
-def find_unknown_actions(factory: SessionFactory) -> list[tuple[int, str, Account]]:
-    """(action id, position id, account) of every unknown action."""
+def find_unknown_actions(factory: SessionFactory) -> list[tuple[int, str | None, Account]]:
+    """(action id, position id, account) of every unknown action. No position id: the order
+    isn't filled yet."""
     with factory() as session:
         rows = session.execute(
             select(ChildAction.id, ChildOrder.position_id, Account)
@@ -363,13 +373,16 @@ def settle_unknown_action(
         if part.status is not _S.UNKNOWN:
             return None
         now, kind = datetime.now(UTC), part.action.kind
-        if position is None:
+        if part.attempts == 0:
+            # Surely never sent, so there is nothing to compare. "No position" could also
+            # mean that the order isn't filled yet: the worker looks again when it's its turn
+            finish_action(session, part, _S.QUEUED, event="requeued")
+        elif position is None:
             _save_gone(session, child, part)
         elif part.result and _carried_out(part.result, position):
             _save_done(session, child, part)
         elif (
             kind is ActionKind.PARTIAL_CLOSE
-            and part.sent_at is not None
             and now - as_utc(part.sent_at) < settle_time
         ):
             return Wait.WAIT

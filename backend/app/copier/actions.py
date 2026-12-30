@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.connectors.base import require_decimal
-from app.copier.action_steps import AUDIT_NAMES, finish_action, number
+from app.copier.action_steps import AUDIT_NAMES, finish_action, number, why_not_open
 from app.copier.dispatch import action_item, queue_key
 from app.copier.quotes import Quote
 from app.copier.risk import MODIFY_CHECKS, ModifyContext, RiskEngine
@@ -104,14 +104,12 @@ def _find_action(
     return action
 
 
-def _why_not_open(child: ChildOrder) -> str | None:
-    if child.status is ChildOrderStatus.FILLED:
-        return None
+def _why_skip(child: ChildOrder, kind: ActionKind) -> str | None:
     if child.status in OPEN_SOON:
-        return NOT_FILLED_YET
-    if child.status is ChildOrderStatus.CLOSED:
-        return "position is already closed"
-    return f"no open position: the order was {child.status}"
+        # A close must never miss a position that opens a moment later: the worker lets it
+        # wait for the order
+        return NOT_FILLED_YET if kind is ActionKind.MODIFY_SL_TP else None
+    return why_not_open(child)
 
 
 def _why_not_modify(
@@ -200,7 +198,7 @@ def create_master_action(
         )
         session.add(part)
         session.flush()
-        if reason := _why_not_open(child):
+        if reason := _why_skip(child, request.kind):
             finish_action(session, part, ChildActionStatus.SKIPPED, actor=actor, reason=reason)
         elif isinstance(request, ModifyRequest) and (
             reason := _why_not_modify(

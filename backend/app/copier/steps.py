@@ -21,9 +21,9 @@ from sqlalchemy.orm import Session
 
 from app.connectors.base import OrderRequest, OrderResult, OrderStatus
 from app.copier.risk import RiskContext, RiskEngine
-from app.copier.status import change_status, update_master_status
+from app.copier.status import BUSY_ACTIONS, change_status, update_master_status
 from app.core.audit import record
-from app.models import Account, AuditResult, ChildOrder, ChildOrderStatus
+from app.models import Account, AuditResult, ChildAction, ChildOrder, ChildOrderStatus
 from app.models.base import as_utc
 
 logger = logging.getLogger(__name__)
@@ -251,8 +251,8 @@ def give_up_unqueued(factory: SessionFactory, child_id: int) -> None:
 
 
 def find_accounts_to_serve(factory: SessionFactory) -> list[Account]:
-    """Enabled accounts, and disabled ones with an open trade: it must be possible to close
-    it. New orders for a disabled account are still blocked, in claim_child."""
+    """Enabled accounts, and disabled ones with an open trade or an unfinished action: it must
+    be possible to close it. New orders for a disabled account are still blocked, in claim_child."""
     with factory() as session:
         has_open_trade = (
             select(ChildOrder.id)
@@ -262,8 +262,16 @@ def find_accounts_to_serve(factory: SessionFactory) -> list[Account]:
             )
             .exists()
         )
+        has_action = (
+            select(ChildAction.id)
+            .join(ChildOrder, ChildOrder.id == ChildAction.child_id)
+            .where(ChildOrder.account_id == Account.id, ChildAction.status.in_(BUSY_ACTIONS))
+            .exists()
+        )
         accounts = session.scalars(
-            select(Account).where(Account.enabled | has_open_trade).order_by(Account.id)
+            select(Account)
+            .where(Account.enabled | has_open_trade | has_action)
+            .order_by(Account.id)
         )
         found = list(accounts)
         session.expunge_all()

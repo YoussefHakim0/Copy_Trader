@@ -27,8 +27,8 @@ give complete file contents, exact paths and exact commands, and the expected ou
   by client_order_id first; resend only if it surely never got the order, always with the same id)
 - Actions on open trades: actions (one click -> queued child actions, same queue as orders),
   action_steps (the plan is saved BEFORE sending; after a lost answer compare it with the real
-  position, never close twice). The kill switch never blocks closing or moving the SL. A copy that
-  isn't filled yet is skipped, so its position can still open after a close
+  position, never close twice). The kill switch never blocks closing or moving the SL. A close
+  waits for an order that is still on its way; a modify skips it ("not filled yet")
 - find_by_client_order_id in a connector may return None only if the broker is sure, otherwise raise
 - alembic check doesn't see changed CHECK rules (e.g. a new enum value): write those migrations by hand
 - Run the workers: python -m app.cli.run_workers (simulated broker only, refuses APP_ENV=prod)
@@ -60,7 +60,7 @@ login API with Redis sessions, lockout, IP rate limit, CSRF header,
 2FA re-confirm + password change, security suite + GitHub CI),
 17 (connector interface + simulated broker), 24 (sizing), 25 (order models),
 26 (fan-out, queue, workers), 27 (duplicate-safe retries),
-28 (modify, partial close and close on every account). 560 tests passing.
+28 (modify, partial close and close on every account). 566 tests passing.
 Sizing rule: each account uses its own setting; one on the master order replaces it for that trade.
 On hold: rest of 16-22 broker connector, until MT5 or cTrader is chosen (demo first).
 Next: rest of 23 and 29-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,

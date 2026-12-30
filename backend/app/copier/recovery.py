@@ -77,7 +77,7 @@ async def resolve_unknown(
 
 async def resolve_unknown_action(
     action_id: int,
-    position_id: str,
+    position_id: str | None,
     account_id: int,
     connector: BrokerConnector,
     redis: AsyncRedis,

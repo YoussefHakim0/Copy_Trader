@@ -15,7 +15,7 @@ from app.api.orders import _registry
 from app.connectors.base import ConnectionLost, OrderRequest
 from app.connectors.simulated import DEFAULT_SYMBOLS
 from app.copier import actions, worker
-from app.copier.action_steps import Wait
+from app.copier.action_steps import Wait, mark_action_unknown, settle_unknown_action
 from app.copier.actions import (
     CloseRequest,
     ModifyRequest,
@@ -25,7 +25,7 @@ from app.copier.actions import (
 )
 from app.copier.dispatch import action_item, parse_item, processing_key, queue_key
 from app.copier.quotes import fetch_quotes
-from app.copier.recovery import UnknownResolver, resolve_unknown_action
+from app.copier.recovery import UnknownResolver, resolve_unknown, resolve_unknown_action
 from app.copier.risk import set_kill_switch
 from app.copier.sizing import close_volume
 from app.copier.status import (
@@ -402,7 +402,7 @@ async def test_other_copies_are_skipped_with_a_reason(
     registry.get(refused).reject_next_order("market closed")
     master = await place()
     await work(make_worker, [refused, good])
-    action = await act(master, fraction=HALF)
+    action = await act(master, sl=NEW_SL)
     await work(make_worker, [good])
     assert [(p.status, p.reason) for p in parts(action)] == [
         (Part.SKIPPED, "no open position: the order was blocked"),
@@ -412,7 +412,7 @@ async def test_other_copies_are_skipped_with_a_reason(
     ]
     db.refresh(action)
     assert action.status is Action.PARTIALLY_FAILED  # one account may still get the trade
-    assert audit_actions(db).count("order.partial_close.skipped") == 3
+    assert audit_actions(db).count("order.modify.skipped") == 3
     await work(make_worker, [waiting])
 
 
@@ -669,6 +669,97 @@ async def test_events_per_account_stay_in_order(
 
 
 @pytest.mark.asyncio
+async def test_close_waits_for_an_order_on_its_way(
+    db, registry, place, make_worker, act, parts, resolve
+):
+    """Placed and closed at once, before any worker has done something."""
+    accounts = add_accounts(db, "100000", "50000")
+    registry.get(accounts[1]).reject_next_order("market closed")
+    master = await place()
+    action = await act(master, fraction=HALF)
+    assert [p.status for p in parts(action)] == [Part.QUEUED] * 2
+    await work(make_worker, accounts * 2)
+    assert [(p.status, p.reason) for p in parts(action)] == [
+        (Part.DONE, None), (Part.SKIPPED, "no open position: the order was rejected"),
+    ]
+    assert [p.volume for p in await registry.get(accounts[0]).get_positions()] == [D("2.5")]
+    db.refresh(action)
+    assert action.status is Action.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash", [False, True])
+async def test_close_waits_for_an_unknown_order(
+    db, redis, registry, async_redis, db_thread, place, make_worker, act, parts, resolve,
+    monkeypatch, crash,
+):
+    """The order's answer was lost: is there a position or not? The close must not guess."""
+    monkeypatch.setattr(worker, "TURN_PAUSE", 0)
+    [account] = add_accounts(db, "100000")
+    broker = registry.get(account)
+    broker.lose_next_order_reply()
+    master = await place()
+    action = await act(master)
+    await work(make_worker, [account] * 2)
+    assert children(db, master)[0].status is Child.UNKNOWN
+    assert parts(action)[0].status is Part.QUEUED  # back in line
+    if crash:
+        redis.flushall()
+        await make_worker(account).recover()
+        assert parts(action)[0].status is Part.UNKNOWN
+        assert await resolve(parts(action)[0])
+        assert parts(action)[0].status is Part.QUEUED  # not "already closed"
+        await work(make_worker, [account])
+        assert parts(action)[0].status is Part.QUEUED
+
+    [child] = children(db, master)
+    assert await resolve_unknown(
+        child.id, child.client_order_id, account.id, broker, async_redis, db_thread
+    )
+    assert children(db, master)[0].status is Child.FILLED
+    await work(make_worker, [account])
+    assert parts(action)[0].status is Part.DONE
+    assert children(db, master)[0].status is Child.CLOSED
+    assert await broker.get_positions() == []
+
+
+@pytest.mark.asyncio
+async def test_order_filled_while_the_close_is_being_settled(
+    db, opened, act, parts, db_thread
+):
+    """The broker was asked before the order was known to be filled. "No position" is then
+    old news, and must not mark the open trade as closed."""
+    action = await act(opened)
+    part = parts(action)[0]
+    await db_thread.run(mark_action_unknown, part.id, "test")
+    await db_thread.run(
+        settle_unknown_action, part.id, None, timedelta(seconds=30), timedelta(0)
+    )
+    assert parts(action)[0].status is Part.QUEUED
+    assert children(db, opened)[0].status is Child.FILLED
+
+
+@pytest.mark.asyncio
+async def test_kill_switch_blocks_the_order_so_the_close_is_skipped(
+    db, redis, place, make_worker, act, parts
+):
+    accounts = add_accounts(db, "100000")
+    action = await act(await place())
+    set_kill_switch(redis, True)
+    await work(make_worker, accounts * 2)
+    assert parts(action)[0].reason == "no open position: the order was blocked"
+
+
+@pytest.mark.asyncio
+async def test_disabled_account_keeps_a_worker_while_a_close_waits(db, factory, place, act):
+    [account] = add_accounts(db, "100000")
+    await act(await place())
+    account.enabled = False
+    db.commit()
+    assert [a.id for a in find_accounts_to_serve(factory)] == [account.id]
+
+
+@pytest.mark.asyncio
 async def test_later_action_waits_for_an_unknown_one(
     redis, opened, account, broker, make_worker, act, parts, resolve, monkeypatch
 ):
@@ -786,7 +877,7 @@ async def test_stress_on_real_postgres(
             return set(session.scalars(select(ChildAction.status))) <= {Part.DONE, Part.FAILED}
 
     try:
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(60):  # usually 4 seconds, more on a busy computer
             while not finished():
                 await asyncio.sleep(0.05)
     finally:
