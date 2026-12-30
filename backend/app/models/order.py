@@ -94,7 +94,7 @@ class ChildOrder(TimestampMixin, Base):
             name="reason_required",
         ),
         CheckConstraint(
-            "status NOT IN ('queued', 'sent', 'filled', 'closed') OR volume IS NOT NULL",
+            "status NOT IN ('queued', 'sent', 'unknown', 'filled', 'closed') OR volume IS NOT NULL",
             name="volume_required",
         ),
         CheckConstraint(

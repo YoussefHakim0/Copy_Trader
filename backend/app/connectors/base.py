@@ -274,6 +274,14 @@ class BrokerConnector(Protocol):
         a rejection. To really try again after a rejection, use a new client_order_id.
         """
 
+    async def find_by_client_order_id(self, client_order_id: str) -> OrderResult | None:
+        """What happened to this order? The original answer, also if the position was closed
+        since. None if the broker never received it.
+
+        None allows the copier to send the order again. So only return None if the broker is
+        sure: if the order could still be on its way, or in doubt, raise BrokerError.
+        """
+
     async def modify_position(
         self, position_id: str, *, sl: Decimal, tp: Decimal | None
     ) -> Position:

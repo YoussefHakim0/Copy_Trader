@@ -18,6 +18,7 @@ from app.copier.quotes import Quote
 from app.copier.risk import RiskContext, RiskEngine, is_kill_switch_on
 from app.copier.sizing import SizingResult, check_stop_loss_side, size_order
 from app.copier.status import update_master_status
+from app.copier.steps import MAX_REASON
 from app.core.audit import record
 from app.models import (
     Account,
@@ -32,7 +33,6 @@ from app.models import (
 
 logger = logging.getLogger(__name__)
 
-MAX_REASON = 500  # size of the column
 CENT = Decimal("0.01")
 
 GetQuotes = Callable[[Sequence[Account], str], dict[int, Quote | str]]
@@ -126,6 +126,7 @@ def create_master_order(
         volume=request.volume,
         sizing_mode=request.sizing_mode,
         sizing_value=request.sizing_value,
+        created_at=now,
     )
     session.add(master)
     try:

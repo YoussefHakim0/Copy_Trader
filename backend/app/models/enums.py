@@ -63,6 +63,7 @@ class ChildOrderStatus(StrEnum):
     BLOCKED = "blocked"  # refused by our own rules, never sent
     QUEUED = "queued"  # allowed, waiting to be sent
     SENT = "sent"  # on its way: the broker's answer is not known yet
+    UNKNOWN = "unknown"  # maybe at the broker: ask it before doing anything else
     FILLED = "filled"
     REJECTED = "rejected"  # refused by the broker
     FAILED = "failed"  # a technical problem

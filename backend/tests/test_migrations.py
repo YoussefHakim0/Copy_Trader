@@ -86,3 +86,19 @@ def test_database_blocks_changes_to_audit_log(sql):
             conn.execute(text(sql))
         assert "append-only" in str(err.value)
         trans.rollback()
+
+
+def _check_rules(engine) -> dict[tuple[str, str], str]:
+    query = text(
+        "SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint"
+        " WHERE contype = 'c' AND connamespace = current_schema()::regnamespace"
+    )
+    with engine.connect() as conn:
+        return {(table, name): rule for table, name, rule in conn.execute(query)}
+
+
+def test_check_rules_match_the_models(pg_engine):
+    """alembic check doesn't compare these, e.g. the list of allowed statuses."""
+    expected = _check_rules(pg_engine)  # freshly made from the models
+    assert len(expected) > 20
+    assert _check_rules(ENGINE) == expected

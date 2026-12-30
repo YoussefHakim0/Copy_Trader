@@ -211,6 +211,14 @@ class BrokerContract:
         assert await broker.place_order(order) == first
         assert len(await broker.get_positions()) == 1
 
+    async def test_find_by_client_order_id(self, broker):
+        order = await self.order(broker)
+        assert await broker.find_by_client_order_id(order.client_order_id) is None
+        result = await broker.place_order(order)
+        assert await broker.find_by_client_order_id(order.client_order_id) == result
+        await broker.close_position(result.position_id)  # it stays findable
+        assert await broker.find_by_client_order_id(order.client_order_id) == result
+
     async def test_modify_sl_and_tp(self, broker):
         order = await self.order(broker)
         spec = await broker.get_symbol_spec(self.symbol)
@@ -275,6 +283,7 @@ class BrokerContract:
             broker.get_symbol_spec(self.symbol),
             broker.get_price(self.symbol),
             broker.place_order(replace(order, client_order_id="while-offline")),
+            broker.find_by_client_order_id(order.client_order_id),
             broker.modify_position(position_id, sl=order.sl, tp=None),
             broker.close_position(position_id),
             broker.get_positions(),
@@ -451,6 +460,25 @@ async def test_lost_reply_does_not_open_a_second_position(sim):
     assert result.status is OrderStatus.FILLED
     [position] = await sim.get_positions()
     assert position.position_id == result.position_id
+
+
+@pytest.mark.asyncio
+async def test_executed_but_the_answer_takes_too_long(sim):
+    order = make_order()
+    sim.lose_next_order_reply(disconnect=False)
+    with pytest.raises(TimeoutError):
+        await sim.place_order(order)
+    [position] = await sim.get_positions()  # still connected, and it was executed
+    found = await sim.find_by_client_order_id(order.client_order_id)
+    assert (found.status, found.position_id) == (OrderStatus.FILLED, position.position_id)
+
+
+@pytest.mark.asyncio
+async def test_rejected_orders_can_be_found_too(sim):
+    sim.reject_next_order("market closed")
+    order = make_order()
+    result = await sim.place_order(order)
+    assert await sim.find_by_client_order_id(order.client_order_id) == result
 
 
 @pytest.mark.asyncio

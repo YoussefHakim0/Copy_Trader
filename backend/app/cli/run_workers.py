@@ -6,10 +6,12 @@ Stop with Ctrl+C: an order that has been started is finished first.
 
 import asyncio
 import sys
+from datetime import timedelta
 
 from app.connectors.base import BrokerError
 from app.connectors.registry import get_registry
 from app.copier.worker import LOCK_SECONDS, AlreadyRunningError, WorkerPool
+from app.core.config import get_settings
 from app.core.db import get_sessionmaker
 from app.core.logging_setup import setup_logging
 from app.core.redis_client import create_async_redis
@@ -19,7 +21,8 @@ async def run() -> int:
     registry = get_registry()
     redis = create_async_redis()
     try:
-        pool = WorkerPool(registry, redis, get_sessionmaker())
+        max_age = timedelta(seconds=get_settings().order_max_age_seconds)
+        pool = WorkerPool(registry, redis, get_sessionmaker(), max_age=max_age)
         print("Workers are running (simulated broker). Press Ctrl+C to stop.", flush=True)
         try:
             await pool.run()

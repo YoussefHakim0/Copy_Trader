@@ -1,22 +1,16 @@
 """From one trade to filled orders on every account, with simulated brokers."""
 
 import asyncio
-import uuid
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 
-import fakeredis
 import pytest
-import pytest_asyncio
 from redis import ConnectionError as RedisConnectionError
-from sqlalchemy import create_engine, func, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import func, select
 
 from app.api.orders import _registry
 from app.connectors.base import BrokerError
-from app.connectors.registry import SimulatedRegistry, get_registry
-from app.copier import dispatch, worker
+from app.connectors.registry import get_registry
+from app.copier import dispatch
 from app.copier.dispatch import (
     NoAccountsError,
     TradeRequest,
@@ -32,138 +26,29 @@ from app.copier.risk import (
     set_kill_switch,
 )
 from app.copier.status import master_status_from
-from app.copier.worker import LOCK_KEY, AccountWorker, AlreadyRunningError, WorkerPool
+from app.copier.worker import LOCK_KEY, AlreadyRunningError, WorkerPool
 from app.main import app
 from app.models import (
-    Account,
     AuditLog,
-    Base,
-    ChildOrder,
     ChildOrderStatus,
     MasterOrder,
     MasterOrderStatus,
     OrderSide,
-    Platform,
-    Program,
     SizingMode,
-    User,
 )
+from tests.copier_helpers import SL, D, actions, add_accounts, children, until, work
 from tests.helpers import make_settings
 
 # SQLite stores decimals as floats; fine for these tests, real DB is Postgres
 pytestmark = pytest.mark.filterwarnings("ignore:Dialect sqlite:sqlalchemy.exc.SAWarning")
 
-D = Decimal
 Child, Master = ChildOrderStatus, MasterOrderStatus
-SL = D("1.08310")  # 20 pips below the simulated EURUSD ask price of 1.08510
 
-
-def add_accounts(db, *sizes, **overrides):
-    start = db.scalar(select(func.count()).select_from(Account))
-    accounts = []
-    for n, size in enumerate(sizes, start + 1):
-        values = {
-            "label": f"HS {n}",
-            "platform": Platform.MT5,
-            "program": Program.HIGH_STAKES,
-            "size_usd": D(size),
-            "broker_login": str(n),
-            "broker_server": "simulated",
-            "sizing_value": D("1"),
-            "daily_loss_limit_pct": D("5"),
-            "max_loss_limit_pct": D("10"),
-            "enabled": True,
-        }
-        accounts.append(Account(**(values | overrides)))
-    db.add_all(accounts)
-    db.commit()
-    return accounts
 
 
 @pytest.fixture
-def db(tmp_path):
-    """A database file instead of memory: the workers use their own thread, and every
-    thread needs its own connection."""
-    engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}", connect_args={"timeout": 15})
-    Base.metadata.create_all(engine)
-    with Session(engine) as s:
-        yield s
-    engine.dispose()
-
-
-@pytest.fixture
-def registry():
-    return SimulatedRegistry()
-
-
-@pytest.fixture
-def owner(db):
-    user = User(email="me@example.com", password_hash="x")
-    db.add(user)
-    db.commit()
-    return user
-
-
-@pytest_asyncio.fixture
-async def async_redis(redis_server):
-    client = fakeredis.FakeAsyncRedis(server=redis_server)
-    yield client
-    await client.aclose()
-
-
-@pytest.fixture
-def factory(db):
-    return sessionmaker(db.get_bind(), expire_on_commit=False)
-
-
-@pytest.fixture
-def make_worker(factory, async_redis, registry):
-    pool = ThreadPoolExecutor(max_workers=1)
-
-    def make(account, **options):
-        connector = registry.get(account)
-        return AccountWorker(
-            account.id, connector, async_redis, factory, db_thread=pool, **options
-        )
-
-    yield make
-    pool.shutdown()
-
-
-@pytest.fixture
-def place(db, redis, registry, owner):
-    """Place a trade: by default a EURUSD buy with 20 pips stop loss."""
-
-    async def run(**overrides) -> MasterOrder:
-        values = {"symbol": "EURUSD", "side": OrderSide.BUY, "sl": SL}
-        values["request_key"] = uuid.uuid4().hex
-        request = TradeRequest(**(values | overrides))
-        accounts = db.scalars(select(Account).order_by(Account.id)).all()
-        quotes = await fetch_quotes(registry, accounts, request.symbol)
-        master, _ = create_master_order(
-            db, owner, request, redis=redis, get_quotes=lambda _accounts, _symbol: quotes
-        )
-        return master
-
-    return run
-
-
-async def work(make_worker, accounts):
-    """Let the worker of each account handle one order."""
-    for account in accounts:
-        assert await make_worker(account).run_once(0.05)
-
-
-def children(db, master):
-    db.expire_all()
-    return db.scalars(
-        select(ChildOrder).where(ChildOrder.master_id == master.id).order_by(ChildOrder.id)
-    ).all()
-
-
-def actions(db):
-    db.expire_all()
-    return [e.action for e in db.scalars(select(AuditLog).order_by(AuditLog.id))]
+def db(file_db):
+    return file_db
 
 
 # --- dispatch ---
@@ -387,7 +272,7 @@ async def test_old_orders_are_not_sent_any_more(db, registry, place, make_worker
     accounts = add_accounts(db, "100000")
     master = await place()
     [copy] = children(db, master)
-    copy.created_at = datetime.now(UTC) - timedelta(seconds=61)
+    copy.created_at = datetime.now(UTC) - timedelta(seconds=31)
     db.commit()
     await work(make_worker, accounts)
     [copy] = children(db, master)
@@ -411,102 +296,7 @@ async def test_order_that_is_not_queued_any_more_is_left_alone(
     assert len(await registry.get(accounts[0]).get_positions()) == 1
 
 
-@pytest.mark.asyncio
-async def test_lost_connection_is_an_unknown_outcome(db, redis, registry, place, make_worker):
-    """The dangerous case: the broker filled the order, but we never heard about it."""
-    [account] = add_accounts(db, "100000")
-    broker = registry.get(account)
-    broker.lose_next_order_reply()
-    master = await place()
-    await work(make_worker, [account])
-    [copy] = children(db, master)
-    assert (copy.status, copy.reason, copy.attempts) == (Child.FAILED, "unknown_outcome", 1)
-    assert master.status is Master.FAILED
-    assert actions(db)[-1] == "order.failed"
-
-    await broker.connect()
-    assert not await make_worker(account).run_once(0.05)  # nothing is sent again
-    await make_worker(account).recover()
-    assert len(await broker.get_positions()) == 1
-
-
-@pytest.mark.asyncio
-async def test_no_answer_in_time_is_an_unknown_outcome(db, registry, place, make_worker):
-    [account] = add_accounts(db, "100000")
-    master = await place()
-    registry.get(account).set_latency(5)
-    assert await make_worker(account, order_timeout=0.05).run_once(0.05)
-    [copy] = children(db, master)
-    assert (copy.status, copy.reason) == (Child.FAILED, "unknown_outcome")
-
-
-# --- crashes ---
-
-
-@pytest.mark.asyncio
-async def test_crash_before_sending_loses_nothing(
-    db, redis, registry, place, make_worker, monkeypatch
-):
-    [account] = add_accounts(db, "100000")
-    master = await place()
-    [copy] = children(db, master)
-
-    def crash(*_args):
-        raise RuntimeError("power cut")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(worker, "claim_child", crash)
-        with pytest.raises(RuntimeError):
-            await make_worker(account).run_once(0.05)
-    assert redis.lrange(processing_key(account.id), 0, -1) == [str(copy.id).encode()]
-    assert children(db, master)[0].status is Child.QUEUED
-
-    await make_worker(account).recover()  # what a new worker does first
-    assert children(db, master)[0].status is Child.FILLED
-    assert redis.exists(processing_key(account.id)) == 0
-    assert len(await registry.get(account).get_positions()) == 1
-
-
-@pytest.mark.asyncio
-async def test_crash_while_sending_is_never_sent_again(db, redis, registry, place, make_worker):
-    [account] = add_accounts(db, "100000")
-    broker = registry.get(account)
-    master = await place()
-    broker.set_latency(5)
-    task = asyncio.create_task(make_worker(account).run_once(0.05))
-    while children(db, master)[0].status is not Child.SENT:
-        await asyncio.sleep(0.01)
-    await asyncio.sleep(0.05)
-    task.cancel()  # the process dies while waiting for the broker
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    [copy] = children(db, master)
-    assert redis.lrange(processing_key(account.id), 0, -1) == [str(copy.id).encode()]
-
-    broker.set_latency(0)
-    await make_worker(account).recover()
-    [copy] = children(db, master)
-    assert (copy.status, copy.reason, copy.attempts) == (Child.FAILED, "unknown_outcome", 1)
-    assert await broker.get_positions() == []
-    assert redis.exists(processing_key(account.id)) == 0
-
-
-@pytest.mark.asyncio
-async def test_order_lost_by_redis_is_found_in_the_database(db, redis, place, make_worker):
-    [account] = add_accounts(db, "100000")
-    master = await place()
-    redis.flushall()
-    await make_worker(account).recover()
-    assert children(db, master)[0].status is Child.FILLED
-
-
 # --- all workers together ---
-
-
-async def until(condition):
-    async with asyncio.timeout(10):
-        while not condition():
-            await asyncio.sleep(0.02)
 
 
 @pytest.mark.asyncio

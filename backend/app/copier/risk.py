@@ -18,7 +18,7 @@ from app.models.base import as_utc
 logger = logging.getLogger(__name__)
 
 KILL_SWITCH_KEY = "kill_switch"
-MAX_ORDER_AGE = timedelta(seconds=60)
+DEFAULT_MAX_AGE = timedelta(seconds=30)  # the real value is ORDER_MAX_AGE_SECONDS
 
 
 # --- kill switch: one setting for all accounts, off by default ---
@@ -48,6 +48,7 @@ class RiskContext:
     master: MasterOrder
     kill_switch: bool
     now: datetime
+    max_age: timedelta = DEFAULT_MAX_AGE
     sizing_problem: str | None = None  # why sizing skipped this account
 
 
@@ -84,8 +85,8 @@ def order_has_a_size(child: ChildOrder, _account: Account, ctx: RiskContext) -> 
 
 def order_is_fresh(child: ChildOrder, _account: Account, ctx: RiskContext) -> str | None:
     """The market has moved on: an order that waited too long must not be sent any more."""
-    if ctx.now - as_utc(child.created_at) > MAX_ORDER_AGE:
-        return f"expired: waited more than {int(MAX_ORDER_AGE.total_seconds())} seconds"
+    if ctx.now - as_utc(child.created_at) > ctx.max_age:
+        return f"expired: waited more than {int(ctx.max_age.total_seconds())} seconds"
     return None
 
 

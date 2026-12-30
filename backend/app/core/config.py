@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     login_ip_window_minutes: int = Field(default=15, ge=1, le=1440)
     cookie_secure: bool = True  # send the session cookie over HTTPS only
 
+    # Copier: older orders are never sent (again), because the market has moved on
+    order_max_age_seconds: int = Field(default=30, ge=5, le=300)
+
     # Alerts (optional, step 42)
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None

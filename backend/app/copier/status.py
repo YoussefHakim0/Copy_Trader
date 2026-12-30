@@ -9,8 +9,33 @@ from sqlalchemy.orm import Session
 
 from app.models import ChildOrder, ChildOrderStatus, MasterOrder, MasterOrderStatus
 
-BUSY = {ChildOrderStatus.PENDING, ChildOrderStatus.QUEUED, ChildOrderStatus.SENT}
-TRADED = {ChildOrderStatus.FILLED, ChildOrderStatus.CLOSED}
+_S = ChildOrderStatus
+BUSY = {_S.PENDING, _S.QUEUED, _S.SENT, _S.UNKNOWN}
+TRADED = {_S.FILLED, _S.CLOSED}
+
+# Every allowed step in the life of a child order. Everything else is a bug.
+TRANSITIONS: dict[ChildOrderStatus, set[ChildOrderStatus]] = {
+    _S.PENDING: {_S.BLOCKED, _S.QUEUED},
+    _S.QUEUED: {_S.SENT, _S.BLOCKED, _S.FAILED, _S.UNKNOWN},  # unknown: found after a crash
+    _S.SENT: {_S.FILLED, _S.REJECTED, _S.UNKNOWN},
+    # queued: only after the broker said it never got the order
+    _S.UNKNOWN: {_S.FILLED, _S.REJECTED, _S.QUEUED, _S.FAILED},
+    _S.FILLED: {_S.CLOSED},
+    _S.BLOCKED: set(),
+    _S.REJECTED: set(),
+    _S.FAILED: set(),
+    _S.CLOSED: set(),
+}
+
+
+class IllegalTransitionError(Exception):
+    pass
+
+
+def change_status(child: ChildOrder, new: ChildOrderStatus) -> None:
+    if new not in TRANSITIONS[child.status]:
+        raise IllegalTransitionError(f"order {child.id}: {child.status} -> {new} is not allowed")
+    child.status = new
 
 
 def master_status_from(children: Iterable[ChildOrderStatus]) -> MasterOrderStatus:

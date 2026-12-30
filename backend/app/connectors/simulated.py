@@ -103,7 +103,7 @@ class SimulatedConnector:
         # Failures a test has asked for
         self._latency = 0.0
         self._reject_reason: str | None = None
-        self._lose_reply = False
+        self._lose_reply: type[Exception] | None = None
 
     # --- controls for tests, not part of the BrokerConnector interface ---
 
@@ -122,9 +122,10 @@ class SimulatedConnector:
     def reject_next_order(self, reason: str = "rejected by test") -> None:
         self._reject_reason = reason
 
-    def lose_next_order_reply(self) -> None:
-        """The next order is handled, but the connection drops before we hear about it."""
-        self._lose_reply = True
+    def lose_next_order_reply(self, *, disconnect: bool = True) -> None:
+        """The next order is handled, but we never hear about it: because the connection
+        drops, or with disconnect=False because the answer simply takes too long."""
+        self._lose_reply = ConnectionLost if disconnect else TimeoutError
 
     def drop_connection(self, reason: str = "connection lost") -> None:
         """An unexpected disconnect. Call connect() to come back."""
@@ -189,11 +190,17 @@ class SimulatedConnector:
         result = self._reject(request, reason) if reason else self._open(request)
         self._orders[request.client_order_id] = (request, result)
 
-        if self._lose_reply:
-            self._lose_reply = False
-            self.drop_connection()
-            raise ConnectionLost("connection lost while waiting for the reply")
+        if error := self._lose_reply:
+            self._lose_reply = None
+            if error is ConnectionLost:
+                self.drop_connection()
+            raise error("no reply to the order")
         return result
+
+    async def find_by_client_order_id(self, client_order_id: str) -> OrderResult | None:
+        await self._request()
+        known = self._orders.get(client_order_id)
+        return known[1] if known else None
 
     async def modify_position(
         self, position_id: str, *, sl: Decimal, tp: Decimal | None

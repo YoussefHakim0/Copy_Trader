@@ -22,6 +22,10 @@ give complete file contents, exact paths and exact commands, and the expected ou
 - backend/app/copier: sizing (lots per account; pure maths, always rounds down), risk (rules as
   small functions in DEFAULT_CHECKS, kill switch in Redis), quotes, dispatch (trade -> queued child
   orders), worker (one per account; "sent" is saved BEFORE sending, never resend a "sent" order), status
+  (allowed status steps), steps (the database work), recovery (settles "unknown" orders: ask the broker
+  by client_order_id first; resend only if it surely never got the order, always with the same id)
+- find_by_client_order_id in a connector may return None only if the broker is sure, otherwise raise
+- alembic check doesn't see changed CHECK rules (e.g. a new enum value): write those migrations by hand
 - Run the workers: python -m app.cli.run_workers (simulated broker only, refuses APP_ENV=prod)
 - backend/app/services, backend/app/cli, backend/migrations, backend/tests
 - deploy/docker-compose.dev.yml: local Postgres + Redis on 127.0.0.1 only
@@ -50,8 +54,8 @@ audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
 login API with Redis sessions, lockout, IP rate limit, CSRF header,
 2FA re-confirm + password change, security suite + GitHub CI),
 17 (connector interface + simulated broker), 24 (sizing), 25 (order models),
-26 (fan-out, queue, workers). 459 tests passing.
+26 (fan-out, queue, workers), 27 (duplicate-safe retries). 484 tests passing.
 Sizing rule: each account uses its own setting; one on the master order replaces it for that trade.
 On hold: rest of 16-22 broker connector, until MT5 or cTrader is chosen (demo first).
-Next: 27 safe retries for unknown_outcome (check the broker first), then rest of 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
+Next: rest of 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.

@@ -2,15 +2,23 @@
 
 import os
 import time
+import uuid
 
 import fakeredis
 import pyotp
 import pytest
+import pytest_asyncio
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
+from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app.connectors.registry import SimulatedRegistry
+from app.copier.dispatch import TradeRequest, create_master_order
+from app.copier.quotes import fetch_quotes
+from app.copier.steps import DbThread
+from app.copier.worker import AccountWorker
 from app.core import sessions
 from app.core.config import get_settings
 from app.core.crypto import KeyRing, get_keyring
@@ -19,9 +27,11 @@ from app.core.redis_client import get_redis
 from app.core.sessions import SessionStore
 from app.core.totp import begin_setup, confirm_setup
 from app.main import app
-from app.models import Base
+from app.models import Account, Base, MasterOrder, OrderSide, User
 from app.services.users import create_user
+from tests.copier_helpers import SL
 from tests.helpers import CSRF, EMAIL, GOOD, forget_used_codes, good_code, login, make_settings
+from tests.test_migrations import ENGINE
 
 
 @pytest.fixture
@@ -101,3 +111,110 @@ def later(monkeypatch):
         monkeypatch.setattr(sessions, "_now", lambda: now)
 
     return move
+
+
+@pytest.fixture
+def pg_engine():
+    """The real PostgreSQL, but in a temporary schema with its own empty tables, which is
+    removed afterwards. The real tables are never touched. Skips if it isn't running."""
+    if ENGINE is None:
+        pytest.skip("PostgreSQL is not running")
+    schema = f"test_{uuid.uuid4().hex}"
+    with ENGINE.begin() as conn:
+        conn.execute(CreateSchema(schema))
+    engine = create_engine(
+        ENGINE.url,
+        pool_size=10,
+        # only this schema is visible, so "users" can't mean the real table
+        connect_args={"options": f"-csearch_path={schema}"},
+    )
+    try:
+        Base.metadata.create_all(engine)
+        yield engine
+    finally:
+        engine.dispose()
+        with ENGINE.begin() as conn:
+            conn.execute(DropSchema(schema, cascade=True))
+
+
+# --- copier ---
+
+
+@pytest.fixture
+def file_db(tmp_path):
+    """A database file instead of memory: the workers use their own thread, and every
+    thread needs its own connection."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}", connect_args={"timeout": 15})
+    Base.metadata.create_all(engine)
+    with Session(engine) as s:
+        yield s
+    engine.dispose()
+
+
+@pytest.fixture
+def registry():
+    return SimulatedRegistry()
+
+
+@pytest.fixture
+def owner(db):
+    user = User(email="me@example.com", password_hash="x")
+    db.add(user)
+    db.commit()
+    return user
+
+
+class WaitingFakeRedis(fakeredis.FakeAsyncRedis):
+    """fakeredis 2.42 doesn't wait in blmove when the list is empty, real Redis does.
+    A waiting worker would then block everything else. brpoplpush is the same move."""
+
+    async def blmove(self, first_list, second_list, timeout, src="LEFT", dest="RIGHT"):  # noqa: ASYNC109
+        assert (src, dest) == ("RIGHT", "LEFT")
+        return await self.brpoplpush(first_list, second_list, timeout)
+
+
+@pytest_asyncio.fixture
+async def async_redis(redis_server):
+    client = WaitingFakeRedis(server=redis_server)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+def factory(db):
+    return sessionmaker(db.get_bind(), expire_on_commit=False)
+
+
+@pytest.fixture
+def db_thread(factory):
+    thread = DbThread(factory)
+    yield thread
+    thread.close()
+
+
+@pytest.fixture
+def make_worker(db_thread, async_redis, registry):
+    def make(account, **options):
+        return AccountWorker(
+            account.id, registry.get(account), async_redis, db_thread, **options
+        )
+
+    return make
+
+
+@pytest.fixture
+def place(db, redis, registry, owner):
+    """Place a trade: by default a EURUSD buy with 20 pips stop loss."""
+
+    async def run(**overrides) -> MasterOrder:
+        values = {"symbol": "EURUSD", "side": OrderSide.BUY, "sl": SL}
+        values["request_key"] = uuid.uuid4().hex
+        request = TradeRequest(**(values | overrides))
+        accounts = db.scalars(select(Account).order_by(Account.id)).all()
+        quotes = await fetch_quotes(registry, accounts, request.symbol)
+        master, _ = create_master_order(
+            db, owner, request, redis=redis, get_quotes=lambda _accounts, _symbol: quotes
+        )
+        return master
+
+    return run
