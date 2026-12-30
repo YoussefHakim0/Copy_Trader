@@ -65,3 +65,8 @@ Sizing rule: each account uses its own setting; one on the master order replaces
 On hold: rest of 16-22 broker connector, until MT5 or cTrader is chosen (demo first).
 Next: rest of 23 and 29-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.
+
+## Platform
+MT5. Official MetaTrader5 Python package, Windows only, one terminal + one worker
+process per account. Development uses a MetaQuotes-Demo account only (account
+currency EUR). Never use a funded/live account until step 49.

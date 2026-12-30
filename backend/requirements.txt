@@ -20,3 +20,4 @@ qrcode>=8.0
 
 # HTTP client
 httpx>=0.27
+MetaTrader5>=5.0.4687; sys_platform == "win32"
