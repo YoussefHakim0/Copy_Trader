@@ -20,7 +20,7 @@ class UserAlreadyExistsError(Exception):
 
 def normalize_email(email: str) -> str:
     cleaned = email.strip().lower()
-    if len(cleaned) > 254 or not EMAIL_RE.match(cleaned):
+    if len(cleaned) > 254 or not cleaned.isprintable() or not EMAIL_RE.match(cleaned):
         raise ValueError("that doesn't look like a valid email address")
     return cleaned
 

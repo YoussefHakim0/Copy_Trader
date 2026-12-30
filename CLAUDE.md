@@ -13,8 +13,9 @@ give complete file contents, exact paths and exact commands, and the expected ou
 - Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16, Redis (Docker)
 - Frontend (later): React + Vite + TypeScript
 - backend/app/core: config, crypto (envelope AES-256-GCM), logging_setup (redaction),
-  audit, passwords (Argon2id), totp (2FA codes), db, redis_client
+  audit, passwords (Argon2id), totp (2FA codes), sessions, rate_limit, db, redis_client
 - backend/app/models: users, accounts, account_secrets, audit_log (append-only)
+- backend/app/api: routes (auth) and deps (use CurrentUserDep on every route that needs login)
 - backend/app/services, backend/app/cli, backend/migrations, backend/tests
 - deploy/docker-compose.dev.yml: local Postgres + Redis on 127.0.0.1 only
 
@@ -34,9 +35,10 @@ give complete file contents, exact paths and exact commands, and the expected ou
 - Ask before deleting anything, changing the database schema, or touching git history.
 
 ## Plan (49 steps), progress
-Done: 1-12 (setup, config, Docker, encryption, log redaction, models, migrations,
-audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI). 120 tests passing.
-Next: 13 login API (sessions, lockout), 14 2FA re-confirm,
+Done: 1-13 (setup, config, Docker, encryption, log redaction, models, migrations,
+audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
+login API with Redis sessions, lockout, IP rate limit, CSRF header). 158 tests passing.
+Next: 14 2FA re-confirm,
 15 security tests, 16-22 broker connector (MT5 or cTrader, demo first),
 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.

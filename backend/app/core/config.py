@@ -7,9 +7,9 @@ Secrets use SecretStr, so they never show up in logs, repr() or error messages.
 import base64
 import binascii
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PLACEHOLDERS = ("change-me", "changeme")
@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     session_idle_minutes: int = Field(default=30, ge=5, le=240)
     login_max_attempts: int = Field(default=5, ge=3, le=20)
     login_lockout_minutes: int = Field(default=15, ge=1, le=1440)
+    login_ip_max_attempts: int = Field(default=10, ge=3, le=100)  # per IP address
+    login_ip_window_minutes: int = Field(default=15, ge=1, le=1440)
+    cookie_secure: bool = True  # send the session cookie over HTTPS only
 
     # Alerts (optional, step 42)
     telegram_bot_token: SecretStr | None = None
@@ -77,6 +80,12 @@ class Settings(BaseSettings):
         if len(key) != 32:
             raise ValueError("must decode to exactly 32 bytes (256 bits)")
         return v
+
+    @model_validator(mode="after")
+    def prod_needs_secure_cookie(self) -> Self:
+        if self.app_env == "prod" and not self.cookie_secure:
+            raise ValueError("COOKIE_SECURE must be true in prod")
+        return self
 
     def master_key_bytes(self) -> bytes:
         return base64.b64decode(self.master_key.get_secret_value())
