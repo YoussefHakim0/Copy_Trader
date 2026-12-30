@@ -6,6 +6,7 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["migrations"]
 
 [tool.ruff.lint]
 # E/F = errors, I = import order, B = common bugs, S = security checks, UP = modern Python

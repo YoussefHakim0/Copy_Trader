@@ -1,0 +1,65 @@
+"""Tests against the real PostgreSQL from Docker. Skipped if it isn't running."""
+
+import pytest
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
+
+
+def _engine_or_none():
+    try:
+        from app.core.config import get_settings
+
+        engine = create_engine(
+            get_settings().database_url.get_secret_value(),
+            connect_args={"connect_timeout": 2},
+        )
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return engine
+    except Exception:
+        return None
+
+
+ENGINE = _engine_or_none()
+pytestmark = pytest.mark.skipif(ENGINE is None, reason="PostgreSQL is not running")
+
+
+def test_all_tables_exist():
+    tables = set(inspect(ENGINE).get_table_names())
+    assert {"users", "accounts", "account_secrets", "audit_log", "alembic_version"} <= tables
+
+
+def test_models_and_database_match():
+    from alembic import command
+    from alembic.config import Config
+
+    command.check(Config("alembic.ini"))  # raises if a migration is missing
+
+
+def test_database_itself_rejects_negative_account_size():
+    with ENGINE.connect() as conn:
+        trans = conn.begin()
+        with pytest.raises(IntegrityError):
+            conn.execute(
+                text(
+                    "INSERT INTO accounts (label, platform, program, size_usd, broker_login, "
+                    "sizing_mode, sizing_value, daily_loss_limit_pct, max_loss_limit_pct) "
+                    "VALUES ('test', 'mt5', 'bootcamp', -5, '1', 'fixed', 1, 5, 10)"
+                )
+            )
+        trans.rollback()
+
+
+def test_database_itself_rejects_unknown_platform():
+    with ENGINE.connect() as conn:
+        trans = conn.begin()
+        with pytest.raises(IntegrityError):
+            conn.execute(
+                text(
+                    "INSERT INTO accounts (label, platform, program, size_usd, broker_login, "
+                    "sizing_mode, sizing_value, daily_loss_limit_pct, max_loss_limit_pct) "
+                    "VALUES ('test', 'mt4', 'bootcamp', 1000, '1', 'fixed', 1, 5, 10)"
+                )
+            )
+        trans.rollback()
+    
