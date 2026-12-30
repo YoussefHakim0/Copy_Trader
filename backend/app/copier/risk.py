@@ -9,10 +9,12 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 from redis import Redis
 
-from app.models import Account, ChildOrder, MasterOrder
+from app.connectors.base import Price
+from app.models import Account, ChildOrder, MasterOrder, OrderSide
 from app.models.base import as_utc
 
 logger = logging.getLogger(__name__)
@@ -62,7 +64,7 @@ class RiskDecision:
 
 
 # Returns the reason to block, or None if this rule has no objection
-RiskCheck = Callable[[ChildOrder, Account, RiskContext], str | None]
+RiskCheck = Callable[[ChildOrder, Account, "RiskContext | ModifyContext"], str | None]
 
 
 def kill_switch_is_off(_child: ChildOrder, _account: Account, ctx: RiskContext) -> str | None:
@@ -99,11 +101,66 @@ DEFAULT_CHECKS: tuple[RiskCheck, ...] = (
 )
 
 
+# --- the rules for changing the SL and TP of an open trade ---
+# No kill switch and no "account is enabled" here: they stop new trades, but an open trade
+# must always stay protected.
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModifyContext:
+    side: OrderSide
+    sl: Decimal | None
+    tp: Decimal | None
+    price: Price
+    requested_at: datetime
+    now: datetime
+    max_age: timedelta = DEFAULT_MAX_AGE
+
+    @property
+    def exit_price(self) -> Decimal:
+        """A buy is closed at the bid, a sell at the ask."""
+        return self.price.bid if self.side is OrderSide.BUY else self.price.ask
+
+
+def stop_loss_stays(_child: ChildOrder, _account: Account, ctx: ModifyContext) -> str | None:
+    return None if ctx.sl is not None and ctx.sl > 0 else "a stop loss can't be removed"
+
+
+def new_levels_are_on_the_right_side(
+    _child: ChildOrder, _account: Account, ctx: ModifyContext
+) -> str | None:
+    price, buy = ctx.exit_price, ctx.side is OrderSide.BUY
+    if ctx.sl >= price if buy else ctx.sl <= price:
+        return f"the stop loss of a {ctx.side} must be {_side(buy)} the price of {price}"
+    if ctx.tp is not None and (ctx.tp <= price if buy else ctx.tp >= price):
+        return f"the take profit of a {ctx.side} must be {_side(not buy)} the price of {price}"
+    return None
+
+
+def _side(below: bool) -> str:
+    return "below" if below else "above"
+
+
+def change_is_fresh(_child: ChildOrder, _account: Account, ctx: ModifyContext) -> str | None:
+    if ctx.now - ctx.requested_at > ctx.max_age:
+        return f"expired: waited more than {int(ctx.max_age.total_seconds())} seconds"
+    return None
+
+
+MODIFY_CHECKS: tuple[RiskCheck, ...] = (
+    stop_loss_stays,
+    new_levels_are_on_the_right_side,
+    change_is_fresh,
+)
+
+
 class RiskEngine:
     def __init__(self, checks: Sequence[RiskCheck] = DEFAULT_CHECKS) -> None:
         self._checks = tuple(checks)
 
-    def check(self, child: ChildOrder, account: Account, ctx: RiskContext) -> RiskDecision:
+    def check(
+        self, child: ChildOrder, account: Account, ctx: RiskContext | ModifyContext
+    ) -> RiskDecision:
         """Stops at the first rule that objects. A rule that crashes blocks the order too."""
         for rule in self._checks:
             try:

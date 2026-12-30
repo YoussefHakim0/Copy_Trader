@@ -123,8 +123,8 @@ class SimulatedConnector:
         self._reject_reason = reason
 
     def lose_next_order_reply(self, *, disconnect: bool = True) -> None:
-        """The next order is handled, but we never hear about it: because the connection
-        drops, or with disconnect=False because the answer simply takes too long."""
+        """The next order, change or close is handled, but we never hear about it: because
+        the connection drops, or with disconnect=False because the answer takes too long."""
         self._lose_reply = ConnectionLost if disconnect else TimeoutError
 
     def drop_connection(self, reason: str = "connection lost") -> None:
@@ -190,11 +190,7 @@ class SimulatedConnector:
         result = self._reject(request, reason) if reason else self._open(request)
         self._orders[request.client_order_id] = (request, result)
 
-        if error := self._lose_reply:
-            self._lose_reply = None
-            if error is ConnectionLost:
-                self.drop_connection()
-            raise error("no reply to the order")
+        self._maybe_lose_reply()
         return result
 
     async def find_by_client_order_id(self, client_order_id: str) -> OrderResult | None:
@@ -215,6 +211,7 @@ class SimulatedConnector:
         if problem := self._levels_problem(position.symbol, position.side, sl, tp):
             raise OrderRejected(problem)
         self._positions[position_id] = replace(position, sl=sl, tp=tp)
+        self._maybe_lose_reply()
         return self._snapshot(self._positions[position_id])
 
     async def close_position(
@@ -231,7 +228,9 @@ class SimulatedConnector:
             for part in (volume, position.volume - volume):  # both must be a valid size
                 if problem := self._volume_problem(position.symbol, part):
                     raise OrderRejected(problem)
-        return self._close(position, volume, FillReason.CLOSE)
+        result = self._close(position, volume, FillReason.CLOSE)
+        self._maybe_lose_reply()
+        return result
 
     async def get_positions(self) -> list[Position]:
         await self._request()
@@ -249,6 +248,13 @@ class SimulatedConnector:
             await asyncio.sleep(self._latency)
         if not self._connected:
             raise ConnectionLost("not connected")
+
+    def _maybe_lose_reply(self) -> None:
+        if error := self._lose_reply:
+            self._lose_reply = None
+            if error is ConnectionLost:
+                self.drop_connection()
+            raise error("no reply")
 
     def _next_id(self) -> str:
         self._last_id += 1

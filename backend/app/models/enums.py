@@ -68,3 +68,27 @@ class ChildOrderStatus(StrEnum):
     REJECTED = "rejected"  # refused by the broker
     FAILED = "failed"  # a technical problem
     CLOSED = "closed"  # the position was closed again
+
+
+class ActionKind(StrEnum):
+    MODIFY_SL_TP = "modify_sl_tp"
+    PARTIAL_CLOSE = "partial_close"
+    CLOSE = "close"
+
+
+class MasterActionStatus(StrEnum):
+    PENDING = "pending"
+    DISPATCHING = "dispatching"
+    COMPLETED = "completed"
+    PARTIALLY_FAILED = "partially_failed"
+    FAILED = "failed"  # changed nothing on any account
+
+
+class ChildActionStatus(StrEnum):
+    PENDING = "pending"
+    QUEUED = "queued"
+    SENT = "sent"  # on its way: the broker's answer is not known yet
+    DONE = "done"
+    SKIPPED = "skipped"  # nothing to do on this account
+    FAILED = "failed"
+    UNKNOWN = "unknown"  # maybe carried out: look at the position before doing anything else

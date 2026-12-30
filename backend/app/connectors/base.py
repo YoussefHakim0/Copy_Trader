@@ -286,6 +286,7 @@ class BrokerConnector(Protocol):
         self, position_id: str, *, sl: Decimal, tp: Decimal | None
     ) -> Position:
         """Set both SL and TP. tp=None removes the TP; the SL can't be removed.
+        Setting the same values again changes nothing.
 
         Raises OrderRejected if the broker refuses.
         """
@@ -295,7 +296,9 @@ class BrokerConnector(Protocol):
     ) -> OrderResult:
         """Close everything, or only the given volume. Raises OrderRejected if refused."""
 
-    async def get_positions(self) -> list[Position]: ...
+    async def get_positions(self) -> list[Position]:
+        """All open positions. A missing one counts as closed, so if the list could be
+        incomplete, raise BrokerError instead."""
 
     def events(self) -> AsyncIterator[BrokerEvent]:
         """Everything that happens, in order: async for event in connector.events().

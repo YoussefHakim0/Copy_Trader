@@ -15,7 +15,8 @@ give complete file contents, exact paths and exact commands, and the expected ou
 - backend/app/core: config, crypto (envelope AES-256-GCM), logging_setup (redaction),
   audit, passwords (Argon2id), totp (2FA codes), sessions, rate_limit, db, redis_client
 - backend/app/models: users, accounts, account_secrets, audit_log (append-only),
-  master_orders (the trade), child_orders (its copy on one account)
+  master_orders (the trade), child_orders (its copy on one account, with its current volume, SL, TP),
+  master_actions (modify / partial close / close), child_actions (that action on one account)
 - backend/app/api: routes (auth, health, orders), middleware (headers, size limits, errors) and deps (use CurrentUserDep on every route that needs login)
 - backend/app/connectors: base (BrokerConnector interface, Decimal only, SL required), simulated
   (pretend broker for tests). A new connector must pass BrokerContract in tests/test_connectors.py
@@ -24,6 +25,10 @@ give complete file contents, exact paths and exact commands, and the expected ou
   orders), worker (one per account; "sent" is saved BEFORE sending, never resend a "sent" order), status
   (allowed status steps), steps (the database work), recovery (settles "unknown" orders: ask the broker
   by client_order_id first; resend only if it surely never got the order, always with the same id)
+- Actions on open trades: actions (one click -> queued child actions, same queue as orders),
+  action_steps (the plan is saved BEFORE sending; after a lost answer compare it with the real
+  position, never close twice). The kill switch never blocks closing or moving the SL. A copy that
+  isn't filled yet is skipped, so its position can still open after a close
 - find_by_client_order_id in a connector may return None only if the broker is sure, otherwise raise
 - alembic check doesn't see changed CHECK rules (e.g. a new enum value): write those migrations by hand
 - Run the workers: python -m app.cli.run_workers (simulated broker only, refuses APP_ENV=prod)
@@ -54,8 +59,9 @@ audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
 login API with Redis sessions, lockout, IP rate limit, CSRF header,
 2FA re-confirm + password change, security suite + GitHub CI),
 17 (connector interface + simulated broker), 24 (sizing), 25 (order models),
-26 (fan-out, queue, workers), 27 (duplicate-safe retries). 484 tests passing.
+26 (fan-out, queue, workers), 27 (duplicate-safe retries),
+28 (modify, partial close and close on every account). 560 tests passing.
 Sizing rule: each account uses its own setting; one on the master order replaces it for that trade.
 On hold: rest of 16-22 broker connector, until MT5 or cTrader is chosen (demo first).
-Next: rest of 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
+Next: rest of 23 and 29-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.

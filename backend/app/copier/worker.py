@@ -1,7 +1,8 @@
-"""Sends the queued orders to the brokers: one worker per account, all in one process.
+"""Sends the queued orders and actions to the brokers: one worker per account, all in one
+process, and everything for one account in the order it was asked for.
 
-If the outcome of an order isn't clear, the worker marks it "unknown" and goes on. It never
-sends such an order again itself: that is decided in recovery.py, after asking the broker.
+If the outcome isn't clear, the worker marks it "unknown" and goes on. It never
+sends anything again itself: that is decided in recovery.py, after asking the broker.
 """
 
 from __future__ import annotations
@@ -10,19 +11,32 @@ import asyncio
 import logging
 import secrets
 from datetime import timedelta
+from decimal import Decimal
 
 from redis.asyncio import Redis as AsyncRedis
 
-from app.connectors.base import BrokerConnector
+from app.connectors.base import BrokerConnector, OrderRejected
 from app.connectors.registry import ConnectorRegistry
-from app.copier.dispatch import processing_key, queue_key
+from app.copier.action_steps import (
+    ActionJob,
+    BrokerView,
+    Command,
+    Wait,
+    find_action_job,
+    mark_action_unknown,
+    mark_unfinished_actions_as_unknown,
+    save_action_done,
+    save_action_refused,
+    start_action,
+)
+from app.copier.dispatch import parse_item, processing_key, queue_key
 from app.copier.recovery import UnknownResolver
 from app.copier.risk import DEFAULT_MAX_AGE, KILL_SWITCH_KEY, RiskEngine, kill_switch_from
 from app.copier.steps import (
     DbThread,
     SessionFactory,
     claim_child,
-    find_enabled_accounts,
+    find_accounts_to_serve,
     mark_unfinished_as_unknown,
     mark_unknown,
     save_result,
@@ -35,6 +49,7 @@ RETRY_PAUSE = 1.0  # seconds to wait after a problem with Redis, the database or
 LOCK_KEY = "orders:workers-lock"
 LOCK_SECONDS = 30
 SUPERVISE_SECONDS = 5.0
+TURN_PAUSE = 0.2  # seconds before asking again if it is this action's turn
 
 
 class AccountWorker:
@@ -73,14 +88,19 @@ class AccountWorker:
                 await asyncio.sleep(RETRY_PAUSE)
 
     async def run_once(self, wait_seconds: float = 1.0) -> bool:
-        """Handle the next order. False if none arrived in time."""
+        """Handle the next order or action. False if none arrived in time."""
         processing = processing_key(self.account_id)
         raw = await self._redis.blmove(
             queue_key(self.account_id), processing, wait_seconds, "RIGHT", "LEFT"
         )
         if raw is None:
             return False
-        await self.handle(int(raw))
+        is_action, item_id = parse_item(raw)
+        if not is_action:
+            await self.handle(item_id)
+        elif await self.handle_action(item_id) is Wait.WAIT:
+            await asyncio.sleep(TURN_PAUSE)
+            await self._redis.lpush(queue_key(self.account_id), raw)  # back in line
         # Only now, after the result is saved: a crash before this line loses nothing
         await self._redis.lrem(processing, 1, raw)
         return True
@@ -103,14 +123,69 @@ class AccountWorker:
             return
         await self._db.run(save_result, child_id, result)
 
+    async def handle_action(self, action_id: int) -> Wait | None:
+        """WAIT means: not its turn yet, nothing was done."""
+        job = await self._db.run(find_action_job, action_id, self.account_id)
+        if not isinstance(job, ActionJob):
+            return job
+        try:
+            view = await asyncio.wait_for(self._look(job), self._order_timeout)
+            command = await self._db.run(
+                start_action, action_id, self.account_id, view, self._max_age
+            )
+            if not isinstance(command, Command):
+                return command
+            price, order_id = await asyncio.wait_for(self._send(command), self._order_timeout)
+        except OrderRejected as exc:
+            still_open = await self._is_open(job.position_id)
+            await self._db.run(save_action_refused, action_id, exc.reason, still_open)
+        except Exception as exc:
+            logger.error("Action %s: outcome unknown (%s)", action_id, type(exc).__name__)
+            await self._db.run(mark_action_unknown, action_id, type(exc).__name__)
+        else:
+            await self._db.run(save_action_done, action_id, price, order_id)
+        return None
+
+    async def _look(self, job: ActionJob) -> BrokerView:
+        positions = await self._connector.get_positions()
+        return BrokerView(
+            position=next((p for p in positions if p.position_id == job.position_id), None),
+            spec=await self._connector.get_symbol_spec(job.symbol),
+            price=await self._connector.get_price(job.symbol),
+        )
+
+    async def _send(self, command: Command) -> tuple[Decimal | None, str | None]:
+        if command.sl is not None:
+            await self._connector.modify_position(
+                command.position_id, sl=command.sl, tp=command.tp
+            )
+            return None, None
+        answer = await self._connector.close_position(command.position_id, command.volume)
+        return answer.fill_price, answer.broker_order_id
+
+    async def _is_open(self, position_id: str) -> bool:
+        """In doubt yes: then the copy keeps counting as open."""
+        try:
+            positions = await asyncio.wait_for(
+                self._connector.get_positions(), self._order_timeout
+            )
+        except Exception:
+            return True
+        return any(p.position_id == position_id for p in positions)
+
     async def recover(self) -> None:
         """After a crash: whatever isn't waiting in the queue any more counts as unknown.
 
         The database knows the truth, not the Redis lists. This also finds orders that
         Redis has lost. Nothing is sent here: the UnknownResolver asks the broker first.
         """
-        waiting = {int(raw) for raw in await self._redis.lrange(queue_key(self.account_id), 0, -1)}
-        await self._db.run(mark_unfinished_as_unknown, self.account_id, waiting)
+        items = await self._redis.lrange(queue_key(self.account_id), 0, -1)
+        orders: set[int] = set()
+        actions: set[int] = set()
+        for is_action, item_id in map(parse_item, items):
+            (actions if is_action else orders).add(item_id)
+        await self._db.run(mark_unfinished_as_unknown, self.account_id, orders)
+        await self._db.run(mark_unfinished_actions_as_unknown, self.account_id, actions)
         await self._redis.delete(processing_key(self.account_id))
 
 
@@ -120,7 +195,7 @@ class AlreadyRunningError(Exception):
 
 class WorkerPool:
     """Runs a worker for every enabled account, also for accounts enabled later, plus the
-    background loop that settles unknown orders."""
+    background loop that settles unknown orders and actions."""
 
     def __init__(
         self,
@@ -173,7 +248,7 @@ class WorkerPool:
                 self._stop.set()
                 return
             await self._redis.expire(LOCK_KEY, LOCK_SECONDS)
-            accounts = await self._db.run(find_enabled_accounts)
+            accounts = await self._db.run(find_accounts_to_serve)
         except Exception:
             logger.exception("Could not check the accounts, will try again")
             return

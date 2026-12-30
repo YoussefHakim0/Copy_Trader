@@ -394,7 +394,8 @@ async def test_stress_on_real_postgres(pg_engine, async_redis, redis, registry, 
         session.flush()
         copies = [
             ChildOrder(master_id=m.id, account_id=account.id, client_order_id=f"child-{m.id}",
-                       volume=Decimal("0.01"), status=Child.QUEUED, created_at=datetime.now(UTC))
+                       volume=Decimal("0.01"), sl=m.sl, status=Child.QUEUED,
+                       created_at=datetime.now(UTC))
             for m in masters
         ]
         session.add_all(copies)

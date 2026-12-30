@@ -63,6 +63,19 @@ def processing_key(account_id: int) -> str:
     return f"orders:processing:{account_id}"
 
 
+ACTION_PREFIX = "action:"  # orders are only a number in the queue
+
+
+def action_item(action_id: int) -> str:
+    return f"{ACTION_PREFIX}{action_id}"
+
+
+def parse_item(raw: bytes | str) -> tuple[bool, int]:
+    """(is it an action?, id)"""
+    text = raw.decode() if isinstance(raw, bytes) else raw
+    return text.startswith(ACTION_PREFIX), int(text.removeprefix(ACTION_PREFIX))
+
+
 def _find_master(session: Session, user_id: int, request_key: str) -> MasterOrder | None:
     return session.scalar(
         select(MasterOrder).where(
@@ -165,6 +178,8 @@ def create_master_order(
             sizing_mode=mode,
             sizing_value=value,
             volume=size.volume if size else None,
+            sl=request.sl,
+            tp=request.tp,
             risk_amount=size.risk_amount.quantize(CENT, ROUND_HALF_UP) if size else None,
             reason=(size.reason or None) if size else None,  # e.g. "capped at ..."
             created_at=now,

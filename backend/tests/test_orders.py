@@ -69,7 +69,7 @@ def make_master(**overrides) -> MasterOrder:
 
 
 def make_child(**overrides) -> ChildOrder:
-    return ChildOrder(**({"account_id": 1, "client_order_id": "c-1"} | overrides))
+    return ChildOrder(**({"account_id": 1, "client_order_id": "c-1", "sl": D("1.08")} | overrides))
 
 
 def assert_refused(session, *objects):

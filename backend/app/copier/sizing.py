@@ -1,6 +1,7 @@
 """How many lots should each account trade? Pure maths: no database, broker or network.
 
-The volume is always rounded DOWN, so the real risk is never above the requested risk.
+The volume of an order is always rounded DOWN, so the real risk is never above the requested
+risk. Only the volume of a close is rounded UP, so never less is closed than asked.
 """
 
 from __future__ import annotations
@@ -126,6 +127,28 @@ def size_order(
 
     risk = _to_decimal(Fraction(volume) * loss_per_lot)
     return SizingResult(volume=volume, risk_amount=risk, reason=reason)
+
+
+def close_volume(volume: Decimal, fraction: Decimal, spec: SymbolSpec) -> tuple[Decimal, str]:
+    """How many of the open lots to close, and a reason if it is more than asked for."""
+    require_decimal("volume", volume, positive=True)
+    require_decimal("fraction", fraction, positive=True)
+    if fraction > 1:
+        raise ValueError("fraction must not be more than 1")
+    if fraction == 1:
+        return volume, ""
+    steps = -(-(Fraction(volume) * Fraction(fraction)) // Fraction(spec.volume_step))  # up
+    # A broker doesn't accept less than its minimum, also not for a close
+    closing = max(steps * spec.volume_step, spec.volume_min)
+    if closing >= volume:
+        return volume, "closed everything: the position can't be split into smaller parts"
+    rest = volume - closing
+    if rest < spec.volume_min:
+        return volume, (
+            f"closed everything: the remaining {rest} lots would be below the minimum"
+            f" of {spec.volume_min}"
+        )
+    return closing, ""
 
 
 def check_stop_loss_side(side: Side, entry_price: Decimal, sl_price: Decimal) -> None:

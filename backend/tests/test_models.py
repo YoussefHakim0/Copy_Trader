@@ -66,7 +66,7 @@ def test_all_tables_are_defined():
         "accounts",
         "account_secrets",
         "audit_log",
-        "master_orders",
+        "master_orders", "master_actions", "child_actions",
         "child_orders",
     }
 

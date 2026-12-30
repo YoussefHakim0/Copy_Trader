@@ -52,7 +52,10 @@ class DbThread:
 
 
 def _lock_child(session: Session, child_id: int) -> ChildOrder | None:
-    return session.scalar(select(ChildOrder).where(ChildOrder.id == child_id).with_for_update())
+    # key_share: a new action that refers to this order doesn't have to wait for the lock
+    return session.scalar(
+        select(ChildOrder).where(ChildOrder.id == child_id).with_for_update(key_share=True)
+    )
 
 
 def _finish(
@@ -247,9 +250,21 @@ def give_up_unqueued(factory: SessionFactory, child_id: int) -> None:
             )
 
 
-def find_enabled_accounts(factory: SessionFactory) -> list[Account]:
+def find_accounts_to_serve(factory: SessionFactory) -> list[Account]:
+    """Enabled accounts, and disabled ones with an open trade: it must be possible to close
+    it. New orders for a disabled account are still blocked, in claim_child."""
     with factory() as session:
-        accounts = session.scalars(select(Account).where(Account.enabled).order_by(Account.id))
+        has_open_trade = (
+            select(ChildOrder.id)
+            .where(
+                ChildOrder.account_id == Account.id,
+                ChildOrder.status == ChildOrderStatus.FILLED,
+            )
+            .exists()
+        )
+        accounts = session.scalars(
+            select(Account).where(Account.enabled | has_open_trade).order_by(Account.id)
+        )
         found = list(accounts)
         session.expunge_all()
         return found

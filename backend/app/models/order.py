@@ -82,6 +82,8 @@ class ChildOrder(TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("master_id", "account_id"),  # one copy per account
         CheckConstraint("volume > 0", name="volume_positive"),
+        CheckConstraint("sl > 0", name="sl_positive"),
+        CheckConstraint("tp > 0", name="tp_positive"),
         CheckConstraint("attempts >= 0", name="attempts_not_negative"),
         CheckConstraint("risk_amount >= 0", name="risk_amount_not_negative"),
         CheckConstraint("fill_price > 0", name="fill_price_positive"),
@@ -115,8 +117,14 @@ class ChildOrder(TimestampMixin, Base):
     # The result of the sizing module, and the setting that was really used
     sizing_mode: Mapped[SizingMode | None] = mapped_column(str_enum(SizingMode, "sizing_mode"))
     sizing_value: Mapped[Decimal | None] = mapped_column(SIZING_VALUE)
+    # What is open now: gets smaller with a partial close. Stays as it was after a full close
     volume: Mapped[Decimal | None] = mapped_column(VOLUME)
     risk_amount: Mapped[Decimal | None] = mapped_column(MONEY)
+
+    # Start as those of the master order, then follow every change on this account.
+    # The SL is required: it can be moved but never removed
+    sl: Mapped[Decimal] = mapped_column(PRICE)
+    tp: Mapped[Decimal | None] = mapped_column(PRICE)
 
     status: Mapped[ChildOrderStatus] = mapped_column(
         str_enum(ChildOrderStatus, "status"),
