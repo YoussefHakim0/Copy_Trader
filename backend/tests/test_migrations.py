@@ -62,4 +62,27 @@ def test_database_itself_rejects_unknown_platform():
                 )
             )
         trans.rollback()
-    
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE audit_log SET actor = 'attacker'",
+        "DELETE FROM audit_log",
+        "TRUNCATE audit_log",
+    ],
+)
+def test_database_blocks_changes_to_audit_log(sql):
+    from sqlalchemy.exc import DBAPIError
+
+    with ENGINE.connect() as conn:
+        trans = conn.begin()
+        conn.execute(
+            text(
+                "INSERT INTO audit_log (actor, action, result, details) "
+                "VALUES ('test', 'test.write', 'ok', '{}')"
+            )
+        )
+        with pytest.raises(DBAPIError) as err:
+            conn.execute(text(sql))
+        assert "append-only" in str(err.value)
+        trans.rollback()
