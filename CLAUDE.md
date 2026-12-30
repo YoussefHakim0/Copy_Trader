@@ -18,6 +18,7 @@ give complete file contents, exact paths and exact commands, and the expected ou
 - backend/app/api: routes (auth, health), middleware (headers, size limits, errors) and deps (use CurrentUserDep on every route that needs login)
 - backend/app/connectors: base (BrokerConnector interface, Decimal only, SL required), simulated
   (pretend broker for tests). A new connector must pass BrokerContract in tests/test_connectors.py
+- backend/app/copier: sizing (lots per account; pure maths, always rounds down)
 - backend/app/services, backend/app/cli, backend/migrations, backend/tests
 - deploy/docker-compose.dev.yml: local Postgres + Redis on 127.0.0.1 only
 
@@ -44,7 +45,7 @@ Done: 1-15 (setup, config, Docker, encryption, log redaction, models, migrations
 audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
 login API with Redis sessions, lockout, IP rate limit, CSRF header,
 2FA re-confirm + password change, security suite + GitHub CI),
-and 17 (connector interface + simulated broker). 318 tests passing.
-Next: choose MT5 or cTrader (not decided yet), then the rest of 16-22 broker connector (demo first),
-23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
+17 (connector interface + simulated broker), 24 (sizing). 367 tests passing.
+On hold: rest of 16-22 broker connector, until MT5 or cTrader is chosen (demo first).
+Next: rest of 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.
