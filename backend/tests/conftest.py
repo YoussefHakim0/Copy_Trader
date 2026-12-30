@@ -41,8 +41,13 @@ def ring():
 
 
 @pytest.fixture
-def redis():
-    return fakeredis.FakeRedis()
+def redis_server():
+    return fakeredis.FakeServer()
+
+
+@pytest.fixture
+def redis(redis_server):
+    return fakeredis.FakeRedis(server=redis_server)
 
 
 @pytest.fixture

@@ -128,6 +128,15 @@ def size_order(
     return SizingResult(volume=volume, risk_amount=risk, reason=reason)
 
 
+def check_stop_loss_side(side: Side, entry_price: Decimal, sl_price: Decimal) -> None:
+    require_decimal("entry_price", entry_price, positive=True)
+    require_decimal("sl_price", sl_price, positive=True)
+    if side is Side.BUY and sl_price > entry_price:
+        raise ValueError("the stop loss of a buy must be below the entry price")
+    if side is Side.SELL and sl_price < entry_price:
+        raise ValueError("the stop loss of a sell must be above the entry price")
+
+
 def preview_sizes(
     order: MasterOrder, accounts: Iterable[SizingAccount]
 ) -> list[tuple[SizingAccount, SizingResult]]:
@@ -135,12 +144,7 @@ def preview_sizes(
 
     Uses the same symbol spec for every account.
     """
-    require_decimal("entry_price", order.entry_price, positive=True)
-    require_decimal("sl_price", order.sl_price, positive=True)
-    if order.side is Side.BUY and order.sl_price > order.entry_price:
-        raise ValueError("the stop loss of a buy must be below the entry price")
-    if order.side is Side.SELL and order.sl_price < order.entry_price:
-        raise ValueError("the stop loss of a sell must be above the entry price")
+    check_stop_loss_side(order.side, order.entry_price, order.sl_price)
     return [
         (
             account,

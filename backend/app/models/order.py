@@ -8,6 +8,7 @@ from decimal import Decimal
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Numeric, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.models.account import Account
 from app.models.base import Base, TimestampMixin, str_enum
 from app.models.enums import (
     ChildOrderStatus,
@@ -81,6 +82,7 @@ class ChildOrder(TimestampMixin, Base):
     __table_args__ = (
         UniqueConstraint("master_id", "account_id"),  # one copy per account
         CheckConstraint("volume > 0", name="volume_positive"),
+        CheckConstraint("attempts >= 0", name="attempts_not_negative"),
         CheckConstraint("risk_amount >= 0", name="risk_amount_not_negative"),
         CheckConstraint("fill_price > 0", name="fill_price_positive"),
         CheckConstraint("sizing_value > 0", name="sizing_value_positive"),
@@ -121,7 +123,9 @@ class ChildOrder(TimestampMixin, Base):
         default=ChildOrderStatus.PENDING,
         server_default=ChildOrderStatus.PENDING.value,
     )
-    reason: Mapped[str | None] = mapped_column(String(500))  # why blocked, rejected or failed
+    # Why it was blocked, rejected or failed, or why the volume was capped
+    reason: Mapped[str | None] = mapped_column(String(500))
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")  # times sent
 
     # The broker's answer
     broker_order_id: Mapped[str | None] = mapped_column(String(64))
@@ -133,6 +137,7 @@ class ChildOrder(TimestampMixin, Base):
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     master: Mapped[MasterOrder] = relationship(back_populates="children")
+    account: Mapped[Account] = relationship()
 
     def __repr__(self) -> str:
         return (

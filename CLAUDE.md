@@ -16,10 +16,13 @@ give complete file contents, exact paths and exact commands, and the expected ou
   audit, passwords (Argon2id), totp (2FA codes), sessions, rate_limit, db, redis_client
 - backend/app/models: users, accounts, account_secrets, audit_log (append-only),
   master_orders (the trade), child_orders (its copy on one account)
-- backend/app/api: routes (auth, health), middleware (headers, size limits, errors) and deps (use CurrentUserDep on every route that needs login)
+- backend/app/api: routes (auth, health, orders), middleware (headers, size limits, errors) and deps (use CurrentUserDep on every route that needs login)
 - backend/app/connectors: base (BrokerConnector interface, Decimal only, SL required), simulated
   (pretend broker for tests). A new connector must pass BrokerContract in tests/test_connectors.py
-- backend/app/copier: sizing (lots per account; pure maths, always rounds down)
+- backend/app/copier: sizing (lots per account; pure maths, always rounds down), risk (rules as
+  small functions in DEFAULT_CHECKS, kill switch in Redis), quotes, dispatch (trade -> queued child
+  orders), worker (one per account; "sent" is saved BEFORE sending, never resend a "sent" order), status
+- Run the workers: python -m app.cli.run_workers (simulated broker only, refuses APP_ENV=prod)
 - backend/app/services, backend/app/cli, backend/migrations, backend/tests
 - deploy/docker-compose.dev.yml: local Postgres + Redis on 127.0.0.1 only
 
@@ -46,8 +49,9 @@ Done: 1-15 (setup, config, Docker, encryption, log redaction, models, migrations
 audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
 login API with Redis sessions, lockout, IP rate limit, CSRF header,
 2FA re-confirm + password change, security suite + GitHub CI),
-17 (connector interface + simulated broker), 24 (sizing), 25 (order models). 405 tests passing.
+17 (connector interface + simulated broker), 24 (sizing), 25 (order models),
+26 (fan-out, queue, workers). 459 tests passing.
 Sizing rule: each account uses its own setting; one on the master order replaces it for that trade.
 On hold: rest of 16-22 broker connector, until MT5 or cTrader is chosen (demo first).
-Next: rest of 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
+Next: 27 safe retries for unknown_outcome (check the broker first), then rest of 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.

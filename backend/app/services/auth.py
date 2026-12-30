@@ -25,6 +25,7 @@ from app.core.passwords import (
 )
 from app.core.totp import TwoFactorError, use_code
 from app.models import User
+from app.models.base import as_utc
 from app.services.users import normalize_email
 
 logger = logging.getLogger(__name__)
@@ -37,11 +38,6 @@ class LoginDenied(Exception):  # noqa: N818
         super().__init__(reason)
         self.reason = reason
         self.user_id = user_id
-
-
-def _as_utc(value: datetime) -> datetime:
-    # SQLite (used in tests) drops the time zone; PostgreSQL keeps it
-    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def _find_user(session: Session, email: str) -> User | None:
@@ -73,7 +69,7 @@ def _lock_row(session: Session, user_id: int) -> User:
 def _refuse_if_locked(session: Session, user: User, password: str | None = None) -> None:
     if user.locked_until is None:
         return
-    if _as_utc(user.locked_until) > datetime.now(UTC):
+    if as_utc(user.locked_until) > datetime.now(UTC):
         user_id = user.id
         session.rollback()
         if password is not None:

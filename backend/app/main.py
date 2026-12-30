@@ -10,6 +10,7 @@ from redis import RedisError
 from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.middleware import ProtectionMiddleware
+from app.api.orders import router as orders_router
 from app.core.config import Settings, get_settings
 from app.core.logging_setup import setup_logging
 from app.core.passwords import warm_up
@@ -65,6 +66,7 @@ def create_app(settings: Settings) -> FastAPI:
     app.add_exception_handler(RedisError, redis_down)
     app.include_router(health_router)
     app.include_router(auth_router)
+    app.include_router(orders_router)
     return app
 
 
