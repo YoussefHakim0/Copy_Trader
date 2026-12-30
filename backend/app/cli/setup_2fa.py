@@ -15,11 +15,24 @@ from sqlalchemy import select
 from app.core.audit import record
 from app.core.crypto import get_keyring
 from app.core.db import get_sessionmaker
-from app.core.passwords import verify_password
+from app.core.passwords import spend_verify_time, verify_password
+from app.core.totp import begin_setup, confirm_setup, provisioning_uri
 from app.models import AuditResult, User
-from app.services.two_factor import begin_setup, confirm_setup, provisioning_uri
+from app.services.users import normalize_email
 
 MAX_CODE_ATTEMPTS = 3
+
+
+def _login_ok(user: User, email: str, password: str) -> bool:
+    """Check email and password, without revealing which of the two was wrong."""
+    try:
+        email_ok = normalize_email(email) == user.email
+    except ValueError:
+        email_ok = False
+    if not email_ok:
+        spend_verify_time(password)  # so a wrong email takes as long as a wrong password
+        return False
+    return verify_password(user.password_hash, password)
 
 
 def main() -> int:
@@ -29,21 +42,23 @@ def main() -> int:
         if user is None:
             print("Error: no user yet. First run: python -m app.cli.create_user")
             return 1
-        if user.totp_enabled:
-            print("2FA is already on. Nothing changed.")
-            return 1
 
-        actor = f"user:{user.id}"
-        if not verify_password(user.password_hash, getpass.getpass("Password (hidden): ")):
+        email = input("Email: ")
+        password = getpass.getpass("Password (typing is hidden): ")
+        if not _login_ok(user, email, password):
             record(
                 session,
-                actor=actor,
+                actor="system",  # we don't know who is typing
                 action="auth.2fa_setup",
+                target=f"user:{user.id}",
                 result=AuditResult.DENIED,
-                details={"reason": "wrong password"},
+                details={"reason": "wrong login"},
             )
             session.commit()
-            print("Error: wrong password")
+            print("Error: wrong email or password")
+            return 1
+        if user.totp_enabled:
+            print("2FA is already on. Nothing changed.")
             return 1
 
         secret = begin_setup(session, user, ring)
@@ -65,8 +80,9 @@ def main() -> int:
         session.rollback()  # the unconfirmed secret is thrown away
         record(
             session,
-            actor=actor,
+            actor=f"user:{user.id}",
             action="auth.2fa_enable",
+            target=f"user:{user.id}",
             result=AuditResult.DENIED,
             details={"reason": "wrong code"},
         )

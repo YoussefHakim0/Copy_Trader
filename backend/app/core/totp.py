@@ -4,6 +4,9 @@ Setup has two halves, so you can't lock yourself out with a badly scanned QR cod
   1. begin_setup() creates a random secret and stores it encrypted; 2FA is still off
   2. confirm_setup() switches 2FA on, but only after a correct code from the phone
 
+Each code works only once: the time step of the last accepted code is saved, and
+that step and older ones are refused.
+
 Never log or return the secret, except once during setup, to show the QR code.
 """
 
@@ -14,6 +17,7 @@ import re
 import time
 
 import pyotp
+from sqlalchemy import or_, update
 from sqlalchemy.orm import Session
 
 from app.core.audit import record
@@ -61,6 +65,25 @@ def _matching_step(secret: str, code: str, now: float | None) -> int | None:
     return matched
 
 
+def _claim_step(session: Session, user: User, step: int) -> bool:
+    """Save the step as used. False if this step, or a newer one, was used already.
+
+    The check and the save are one database statement, so two logins at the same
+    moment can't both use the same code.
+    """
+    result = session.execute(
+        update(User)
+        .where(
+            User.id == user.id,
+            or_(User.totp_last_used_step.is_(None), User.totp_last_used_step < step),
+        )
+        .values(totp_last_used_step=step)
+        .execution_options(synchronize_session=False)
+    )
+    session.expire(user, ["totp_last_used_step"])
+    return result.rowcount == 1
+
+
 def begin_setup(session: Session, user: User, ring: KeyRing) -> str:
     """Store a new encrypted secret and return it, to show once. The caller commits."""
     if user.totp_enabled:
@@ -72,6 +95,7 @@ def begin_setup(session: Session, user: User, ring: KeyRing) -> str:
     user.totp_ciphertext = encrypted.ciphertext
     user.totp_wrapped_key = encrypted.wrapped_data_key
     user.totp_key_version = encrypted.key_version
+    user.totp_last_used_step = None  # new secret, so no code has been used yet
     record(session, actor=f"user:{user.id}", action="auth.2fa_setup", target=f"user:{user.id}")
     return secret
 
@@ -89,19 +113,19 @@ def confirm_setup(
     """Switch 2FA on if the code is correct. The caller commits."""
     if user.totp_enabled:
         raise TwoFactorError("2FA is already on")
-    if _matching_step(_load_secret(user, ring), code, now) is None:
+    step = _matching_step(_load_secret(user, ring), code, now)
+    if step is None or not _claim_step(session, user, step):
         return False
     user.totp_enabled = True
     record(session, actor=f"user:{user.id}", action="auth.2fa_enable", target=f"user:{user.id}")
     return True
 
 
-def verify_code(user: User, code: str, ring: KeyRing, *, now: float | None = None) -> int | None:
-    """Return the 30-second time step the code belongs to, or None if it is wrong.
-
-    A code stays valid for up to 90 seconds. The login API (step 13) must remember
-    the returned step and refuse it a second time, so a stolen code can't be reused.
-    """
+def use_code(
+    session: Session, user: User, code: str, ring: KeyRing, *, now: float | None = None
+) -> bool:
+    """Check a code and mark it as used, so it works only once. The caller commits."""
     if not user.totp_enabled:
         raise TwoFactorError("2FA is not on")
-    return _matching_step(_load_secret(user, ring), code, now)
+    step = _matching_step(_load_secret(user, ring), code, now)
+    return step is not None and _claim_step(session, user, step)

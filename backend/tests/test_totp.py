@@ -2,24 +2,25 @@ import os
 
 import pyotp
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.cli import setup_2fa
 from app.core.crypto import DecryptionError, KeyRing
 from app.core.logging_setup import redactor
-from app.models import AuditLog, AuditResult, Base, User
-from app.services.two_factor import (
+from app.core.totp import (
     TwoFactorError,
     begin_setup,
     confirm_setup,
     provisioning_uri,
-    verify_code,
+    use_code,
 )
+from app.models import AuditLog, AuditResult, Base, User
 from app.services.users import create_user
 
 GOOD = "correct-Horse-battery-42"
 NOW = 1_800_000_000  # a fixed time, exactly at the start of a 30-second step
+SETUP = NOW - 300  # 2FA was switched on five minutes earlier
 
 
 @pytest.fixture
@@ -47,7 +48,7 @@ def user(session):
 def secret(session, user, ring):
     """The secret of a user with 2FA switched on."""
     secret = begin_setup(session, user, ring)
-    assert confirm_setup(session, user, code_at(secret), ring, now=NOW)
+    assert confirm_setup(session, user, code_at(secret, SETUP), ring, now=SETUP)
     session.commit()
     return secret
 
@@ -72,7 +73,7 @@ def test_setup_stays_off_until_confirmed(session, user, ring):
     secret = begin_setup(session, user, ring)
     assert not user.totp_enabled
     with pytest.raises(TwoFactorError):
-        verify_code(user, code_at(secret), ring, now=NOW)
+        use_code(session, user, code_at(secret), ring, now=NOW)
 
 
 def test_wrong_code_does_not_enable(session, user, ring):
@@ -86,7 +87,7 @@ def test_secret_is_encrypted_and_masked(user, secret):
     assert secret not in redactor.redact(provisioning_uri(user, secret))
 
 
-def test_secret_is_bound_to_the_user(user, secret, ring):
+def test_secret_is_bound_to_the_user(session, user, secret, ring):
     other = User(
         id=user.id + 1,
         totp_enabled=True,
@@ -95,13 +96,50 @@ def test_secret_is_bound_to_the_user(user, secret, ring):
         totp_key_version=user.totp_key_version,
     )
     with pytest.raises(DecryptionError):
-        verify_code(other, code_at(secret), ring, now=NOW)
+        use_code(session, other, code_at(secret), ring, now=NOW)
 
 
 @pytest.mark.parametrize("offset", [-30, 0, 30])
-def test_code_is_accepted_with_small_clock_drift(user, secret, ring, offset):
-    step = verify_code(user, code_at(secret, NOW + offset), ring, now=NOW)
-    assert step == (NOW + offset) // 30
+def test_code_is_accepted_with_small_clock_drift(session, user, secret, ring, offset):
+    assert use_code(session, user, code_at(secret, NOW + offset), ring, now=NOW)
+    assert user.totp_last_used_step == (NOW + offset) // 30
+
+
+def test_wrong_code_is_refused(session, user, secret, ring):
+    before = user.totp_last_used_step
+    assert not use_code(session, user, wrong_code(secret), ring, now=NOW)
+    assert user.totp_last_used_step == before
+
+
+def test_reused_code_is_refused(session, user, secret, ring):
+    code = code_at(secret)
+    assert use_code(session, user, code, ring, now=NOW)
+    session.commit()
+    assert not use_code(session, user, code, ring, now=NOW)
+    assert not use_code(session, user, code, ring, now=NOW + 30)  # still in the time window
+
+
+def test_code_older_than_the_last_used_one_is_refused(session, user, secret, ring):
+    assert use_code(session, user, code_at(secret), ring, now=NOW)
+    assert not use_code(session, user, code_at(secret, NOW - 30), ring, now=NOW)
+
+
+def test_next_code_works_after_a_used_one(session, user, secret, ring):
+    assert use_code(session, user, code_at(secret), ring, now=NOW)
+    assert use_code(session, user, code_at(secret, NOW + 30), ring, now=NOW + 30)
+
+
+def test_setup_code_cannot_be_reused_to_log_in(session, user, secret, ring):
+    assert not use_code(session, user, code_at(secret, SETUP), ring, now=SETUP)
+
+
+def test_code_used_by_another_login_is_refused(session, user, secret, ring):
+    """This login still has the old value in memory; the database must decide."""
+    assert user.totp_last_used_step == SETUP // 30
+    session.connection().execute(
+        update(User.__table__).values(totp_last_used_step=NOW // 30)
+    )
+    assert not use_code(session, user, code_at(secret), ring, now=NOW)
 
 
 def test_old_and_future_codes_are_refused(session, user, ring, monkeypatch):
@@ -112,14 +150,14 @@ def test_old_and_future_codes_are_refused(session, user, ring, monkeypatch):
     assert not confirm_setup(session, user, "081804", ring, now=1111111109 - 60)
 
 
-def test_code_with_a_space_is_accepted(user, secret, ring):
+def test_code_with_a_space_is_accepted(session, user, secret, ring):
     code = code_at(secret)
-    assert verify_code(user, f"{code[:3]} {code[3:]}", ring, now=NOW) is not None
+    assert use_code(session, user, f"{code[:3]} {code[3:]}", ring, now=NOW)
 
 
 @pytest.mark.parametrize("bad", ["", "12345", "1234567", "abcdef", "١٢٣٤٥٦"])
-def test_malformed_codes_are_refused(user, secret, ring, bad):
-    assert verify_code(user, bad, ring, now=NOW) is None
+def test_malformed_codes_are_refused(session, user, secret, ring, bad):
+    assert not use_code(session, user, bad, ring, now=NOW)
 
 
 def test_setup_cannot_replace_active_2fa(session, user, secret, ring):
@@ -151,9 +189,9 @@ def cli(session, ring, monkeypatch):
     monkeypatch.setattr(setup_2fa, "get_keyring", lambda: ring)
     monkeypatch.setattr(setup_2fa, "get_sessionmaker", lambda: sessionmaker(session.get_bind()))
 
-    def run(password, answer):
+    def run(password, code, email="me@example.com"):
         monkeypatch.setattr("getpass.getpass", lambda _prompt: password)
-        monkeypatch.setattr("builtins.input", lambda _prompt: answer())
+        monkeypatch.setattr("builtins.input", lambda prompt: email if "Email" in prompt else code())
         result = setup_2fa.main()
         session.expire_all()
         return result
@@ -172,6 +210,18 @@ def test_cli_refuses_wrong_password(cli, session, user):
     assert cli("wrong-password", lambda: pytest.fail("must not ask for a code")) == 1
     assert user.totp_ciphertext is None
     assert session.scalars(select(AuditLog)).all()[-1].result == AuditResult.DENIED
+
+
+@pytest.mark.parametrize("email", ["other@example.com", "not-an-email"])
+def test_cli_wrong_email_looks_like_wrong_password(cli, user, capsys, email):
+    def no_code():
+        pytest.fail("must not ask for a code")
+
+    assert cli(GOOD, no_code, email=email) == 1
+    wrong_email = capsys.readouterr().out
+    assert cli("wrong-password", no_code) == 1
+    assert capsys.readouterr().out == wrong_email
+    assert user.totp_ciphertext is None
 
 
 def test_cli_saves_nothing_after_wrong_codes(cli, session, user):

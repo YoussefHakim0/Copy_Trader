@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, LargeBinary, String, false
+from sqlalchemy import BigInteger, DateTime, LargeBinary, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
@@ -18,6 +18,8 @@ class User(TimestampMixin, Base):
     totp_wrapped_key: Mapped[bytes | None] = mapped_column(LargeBinary)
     totp_key_version: Mapped[int | None]
     totp_enabled: Mapped[bool] = mapped_column(default=False, server_default=false())
+    # Time step of the last accepted code: this code and older ones are refused
+    totp_last_used_step: Mapped[int | None] = mapped_column(BigInteger)
 
     # Brute-force protection (step 13)
     failed_login_count: Mapped[int] = mapped_column(default=0, server_default="0")
