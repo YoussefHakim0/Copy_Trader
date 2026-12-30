@@ -1,23 +1,34 @@
-"""Login, logout and "who am I"."""
+"""Login, logout, "who am I", 2FA confirmation and password change."""
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, SecretStr
 
 from app.api.deps import (
     SESSION_COOKIE,
+    AttemptGuardDep,
     ClientIpDep,
+    CurrentLogin,
+    CurrentLoginDep,
     CurrentUserDep,
     DbDep,
     KeyRingDep,
     RedisDep,
-    SessionFactoryDep,
     SettingsDep,
+    require_recent_2fa,
 )
-from app.core.audit import record, record_independent
-from app.core.rate_limit import count_attempt
-from app.core.sessions import create_session, delete_session
-from app.models import AuditResult
-from app.services.auth import LoginDenied, log_in
+from app.core.audit import record
+from app.core.config import Settings
+from app.core.passwords import WeakPasswordError
+from app.core.sessions import (
+    create_session,
+    credential_tag,
+    delete_session,
+    mark_2fa_confirmed,
+    renew_session,
+)
+from app.services.auth import LoginDenied, change_password, confirm_2fa, log_in
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -33,45 +44,39 @@ class UserResponse(BaseModel):
     email: str
 
 
+class ConfirmRequest(BaseModel):
+    totp_code: SecretStr
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: SecretStr
+    new_password: SecretStr
+
+
+def _set_session_cookie(response: Response, token: str, settings: Settings) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        httponly=True,  # JavaScript can't read it
+        secure=settings.cookie_secure,  # only sent over HTTPS
+        samesite="strict",  # not sent when another website makes the request
+        path="/",
+    )
+
+
 @router.post("/login")
 def login(
     body: LoginRequest,
     request: Request,
     response: Response,
     db: DbDep,
-    session_factory: SessionFactoryDep,
     redis: RedisDep,
     ring: KeyRingDep,
     settings: SettingsDep,
     ip: ClientIpDep,
+    guard: AttemptGuardDep,
 ) -> UserResponse:
-    def audit_denied(reason: str, user_id: int | None = None) -> None:
-        # The typed email is left out: people sometimes type their password there
-        record_independent(
-            session_factory,
-            actor="anonymous",
-            action="auth.login",
-            result=AuditResult.DENIED,
-            target=None if user_id is None else f"user:{user_id}",
-            ip=ip,
-            details={"reason": reason},
-        )
-
-    limit = count_attempt(
-        redis,
-        f"login-attempts:{ip or 'unknown'}",
-        settings.login_ip_max_attempts,
-        settings.login_ip_window_minutes * 60,
-    )
-    if limit.exceeded:
-        if limit.just_exceeded:  # once per window, so an attacker can't flood the audit log
-            audit_denied("rate_limited")
-        raise HTTPException(
-            status_code=429,
-            detail="too many login attempts, try again later",
-            headers={"Retry-After": str(limit.retry_after)},
-        )
-
+    guard.count("auth.login", actor="anonymous")
     try:
         user = log_in(
             db,
@@ -83,20 +88,91 @@ def login(
             settings=settings,
         )
     except LoginDenied as denied:
-        audit_denied(denied.reason, denied.user_id)
+        # The typed email is not logged: people sometimes type their password there
+        guard.denied("auth.login", denied.reason, actor="anonymous", user_id=denied.user_id)
         raise HTTPException(status_code=401, detail="invalid login") from None
 
     if old_token := request.cookies.get(SESSION_COOKIE):
         delete_session(redis, old_token)  # this browser gets a new session instead
-    response.set_cookie(
-        SESSION_COOKIE,
-        create_session(redis, user.id, settings.session_idle_minutes * 60),
-        httponly=True,  # JavaScript can't read it
-        secure=settings.cookie_secure,  # only sent over HTTPS
-        samesite="strict",  # not sent when another website makes the request
-        path="/",
+    token = create_session(
+        redis, user.id, credential_tag(user.password_hash), settings.session_idle_minutes * 60
     )
+    _set_session_cookie(response, token, settings)
     return UserResponse(email=user.email)
+
+
+@router.post("/confirm-2fa", status_code=204)
+def confirm_2fa_code(
+    body: ConfirmRequest,
+    login: CurrentLoginDep,
+    db: DbDep,
+    redis: RedisDep,
+    ring: KeyRingDep,
+    settings: SettingsDep,
+    ip: ClientIpDep,
+    guard: AttemptGuardDep,
+) -> None:
+    """Type a fresh 2FA code to unlock sensitive actions for a few minutes."""
+    user_id = login.session.user_id
+    actor = f"user:{user_id}"
+    guard.count("auth.2fa_confirm", actor=actor)
+    try:
+        confirm_2fa(
+            db,
+            user_id,
+            code=body.totp_code.get_secret_value(),
+            ip=ip,
+            ring=ring,
+            settings=settings,
+        )
+    except LoginDenied as denied:
+        guard.denied("auth.2fa_confirm", denied.reason, actor=actor, user_id=user_id)
+        # Not 401: the dashboard would think the session is over
+        raise HTTPException(status_code=400, detail="invalid code") from None
+    guard.uncount()
+    mark_2fa_confirmed(redis, login.token, login.session)
+
+
+@router.post("/change-password", status_code=204)
+def change_own_password(
+    body: ChangePasswordRequest,
+    login: Annotated[CurrentLogin, Depends(require_recent_2fa())],
+    response: Response,
+    db: DbDep,
+    redis: RedisDep,
+    settings: SettingsDep,
+    ip: ClientIpDep,
+    guard: AttemptGuardDep,
+) -> None:
+    """Change the password. All other sessions end; this browser gets a new token."""
+    user_id = login.session.user_id
+    actor = f"user:{user_id}"
+    guard.count("auth.password_change", actor=actor)
+    try:
+        user = change_password(
+            db,
+            user_id,
+            current=body.current_password.get_secret_value(),
+            new=body.new_password.get_secret_value(),
+            ip=ip,
+            settings=settings,
+        )
+    except LoginDenied as denied:
+        guard.denied("auth.password_change", denied.reason, actor=actor, user_id=user_id)
+        raise HTTPException(status_code=400, detail="wrong current password") from None
+    except WeakPasswordError as weak:
+        guard.uncount()  # the current password was correct
+        guard.denied("auth.password_change", "weak_password", actor=actor, user_id=user_id)
+        raise HTTPException(status_code=400, detail=str(weak)) from None
+    guard.uncount()
+    token = renew_session(
+        redis,
+        login.token,
+        login.session,
+        credential_tag(user.password_hash),
+        settings.session_idle_minutes * 60,
+    )
+    _set_session_cookie(response, token, settings)
 
 
 @router.post("/logout", status_code=204)

@@ -31,3 +31,11 @@ def count_attempt(redis: Redis, key: str, limit: int, window_seconds: int) -> Ra
         pipe.ttl(key)
         _, count, ttl = pipe.execute()
     return RateLimit(count=count, limit=limit, retry_after=max(ttl, 1))
+
+
+def undo_attempt(redis: Redis, key: str, window_seconds: int) -> None:
+    """Take one attempt off the counter, for actions where only failures should count."""
+    with redis.pipeline(transaction=True) as pipe:
+        pipe.set(key, 0, ex=window_seconds, nx=True)  # never create a key without expiry
+        pipe.decr(key)
+        pipe.execute()

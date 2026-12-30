@@ -32,13 +32,15 @@ give complete file contents, exact paths and exact commands, and the expected ou
 - Safe defaults: accounts start disabled; risk checks block, never warn-only.
 - Respect The5ers rules: SL on every order, no hedging across accounts, no Bootcamp-to-
   Bootcamp copying, news blackout for High Stakes, $500K copy cap. Never copy other people.
+- Sensitive routes (credentials, risk limits, enabling accounts, kill switch off, password change)
+  must use require_recent_2fa.
 - Ask before deleting anything, changing the database schema, or touching git history.
 
 ## Plan (49 steps), progress
-Done: 1-13 (setup, config, Docker, encryption, log redaction, models, migrations,
+Done: 1-14 (setup, config, Docker, encryption, log redaction, models, migrations,
 audit log, Argon2id passwords + single-user CLI, TOTP 2FA + setup CLI,
-login API with Redis sessions, lockout, IP rate limit, CSRF header). 158 tests passing.
-Next: 14 2FA re-confirm,
-15 security tests, 16-22 broker connector (MT5 or cTrader, demo first),
+login API with Redis sessions, lockout, IP rate limit, CSRF header,
+2FA re-confirm + password change). 176 tests passing.
+Next: 15 security tests, 16-22 broker connector (MT5 or cTrader, demo first),
 23-34 copier + risk engine + kill switch, 35-42 dashboard + alerts,
 43-49 deployment and careful go-live.

@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import secrets
 import time
@@ -406,3 +407,198 @@ def test_logs_and_audit_never_contain_secrets(client, db, secret, caplog):
     details = " ".join(str(e.details) for e in entries)
     assert code not in details
     assert bad not in details
+
+
+# --- step-up: a fresh 2FA code for sensitive actions ---
+
+NEW = "another-Good-passphrase-77"
+
+
+@pytest.fixture
+def logged_in(client, db, secret):
+    """A logged-in browser that may use the current 2FA code again."""
+    assert login(client, good_code(secret)).status_code == 200
+    forget_used_codes(db)
+    return client
+
+
+@pytest.fixture
+def later(monkeypatch):
+    """Moves the session clock forward."""
+
+    def move(seconds):
+        now = time.time() + seconds
+        monkeypatch.setattr(sessions, "_now", lambda: now)
+
+    return move
+
+
+def confirm(client, code, **kwargs):
+    return client.post("/auth/confirm-2fa", json={"totp_code": code}, **kwargs)
+
+
+def change(client, current=GOOD, new=NEW, **kwargs):
+    body = {"current_password": current, "new_password": new}
+    return client.post("/auth/change-password", json=body, **kwargs)
+
+
+def results(db, action):
+    return [(e.result, e.details.get("reason")) for e in audit(db, action)]
+
+
+def test_login_counts_as_a_recent_2fa(logged_in, later):
+    later(4 * 60 + 50)
+    assert change(logged_in).status_code == 204
+
+
+def test_sensitive_route_is_blocked_after_5_minutes(logged_in, db, later):
+    later(5 * 60 + 1)
+    response = change(logged_in)
+    assert (response.status_code, response.json()) == (403, {"detail": "2fa_required"})
+    assert verify_password(get_user(db).password_hash, GOOD)
+    assert logged_in.get("/auth/me").status_code == 200  # normal routes still work
+
+
+def test_confirming_a_code_unblocks_the_route(logged_in, db, secret, later):
+    later(10 * 60)
+    assert change(logged_in).status_code == 403
+    assert confirm(logged_in, good_code(secret)).status_code == 204
+    assert results(db, "auth.2fa_confirm") == [(AuditResult.OK, None)]
+    assert change(logged_in).status_code == 204
+
+
+def test_confirming_does_not_extend_the_session(logged_in, redis, secret, later):
+    [key] = redis.keys("session:*")
+    before = json.loads(redis.get(key))
+    later(60)
+    confirm(logged_in, good_code(secret))
+    after = json.loads(redis.get(key))
+    assert after["totp_confirmed_at"] > before["totp_confirmed_at"]
+    assert after["expires_at"] == before["expires_at"]
+    assert 0 < redis.ttl(key) <= 30 * 60
+
+
+def test_wrong_code_does_not_confirm(logged_in, db, secret, later):
+    later(10 * 60)
+    response = confirm(logged_in, wrong_code(secret))
+    assert (response.status_code, response.json()) == (400, {"detail": "invalid code"})
+    assert change(logged_in).status_code == 403
+    assert results(db, "auth.2fa_confirm") == [(AuditResult.DENIED, "bad_totp")]
+    assert get_user(db).failed_login_count == 1
+
+
+def test_login_code_cannot_be_reused_to_confirm(client, db, secret):
+    code = good_code(secret)
+    assert login(client, code).status_code == 200
+    assert confirm(client, code).status_code == 400
+    assert results(db, "auth.2fa_confirm") == [(AuditResult.DENIED, "bad_totp")]
+
+
+def test_wrong_codes_lock_the_user(logged_in, db, secret):
+    for _ in range(5):
+        assert confirm(logged_in, wrong_code(secret)).status_code == 400
+    assert get_user(db).locked_until is not None
+    assert confirm(logged_in, good_code(secret)).status_code == 400
+    assert results(db, "auth.2fa_confirm")[-1] == (AuditResult.DENIED, "locked")
+    assert login(logged_in, good_code(secret)).status_code == 401  # logging in is locked too
+
+
+def test_only_wrong_codes_count_for_the_ip_limit(logged_in, db, redis, secret):
+    [key] = redis.keys("login-attempts:*")
+    redis.set(key, 9, ex=900)  # one attempt left
+    for _ in range(3):
+        assert confirm(logged_in, good_code(secret)).status_code == 204
+        forget_used_codes(db)
+    assert confirm(logged_in, wrong_code(secret)).status_code == 400
+    assert confirm(logged_in, good_code(secret)).status_code == 429
+    assert results(db, "auth.2fa_confirm")[-1] == (AuditResult.DENIED, "rate_limited")
+    assert redis.ttl(key) > 0
+
+
+def test_confirm_and_change_need_a_session(client, secret):
+    assert confirm(client, good_code(secret)).status_code == 401
+    assert change(client).status_code == 401
+
+
+# --- changing the password ---
+
+
+def test_password_change_ends_all_other_sessions(logged_in, db, redis, secret):
+    other = TestClient(app, headers=CSRF, client=("203.0.113.7", 50001))
+    assert login(other, good_code(secret)).status_code == 200
+    old_token = logged_in.cookies[SESSION_COOKIE]
+    old_tag = sessions.credential_tag(get_user(db).password_hash)
+
+    assert change(logged_in).status_code == 204
+    assert verify_password(get_user(db).password_hash, NEW)
+    assert get_user(db).password_hash.startswith("$argon2id$")
+    assert results(db, "auth.password_change") == [(AuditResult.OK, None)]
+
+    assert logged_in.get("/auth/me").status_code == 200  # this browser stays logged in
+    assert other.get("/auth/me").status_code == 401
+    other.cookies.set(SESSION_COOKIE, old_token)  # a stolen copy of the old cookie
+    assert other.get("/auth/me").status_code == 401
+    # a login with the old password that was still being handled during the change
+    late = sessions.create_session(redis, 1, old_tag, 1800)
+    other.cookies.clear()
+    other.cookies.set(SESSION_COOKIE, late)
+    assert other.get("/auth/me").status_code == 401
+
+    forget_used_codes(db)
+    assert login(other, good_code(secret)).status_code == 401
+    assert login(other, good_code(secret), password=NEW).status_code == 200
+
+
+def test_password_change_keeps_the_12_hour_limit(logged_in, redis, later):
+    [key] = redis.keys("session:*")
+    limit = json.loads(redis.get(key))["expires_at"]
+    later(60)
+    assert change(logged_in).status_code == 204
+    [new_key] = redis.keys("session:*")
+    assert new_key != key
+    assert json.loads(redis.get(new_key))["expires_at"] == limit
+
+
+@pytest.mark.parametrize("weak", ["short", "password1234", GOOD])
+def test_weak_or_unchanged_new_password_is_rejected(logged_in, db, weak):
+    assert change(logged_in, new=weak).status_code == 400
+    assert verify_password(get_user(db).password_hash, GOOD)
+    assert results(db, "auth.password_change") == [(AuditResult.DENIED, "weak_password")]
+    assert get_user(db).failed_login_count == 0
+
+
+def test_wrong_current_password_is_rejected_and_counted(logged_in, db):
+    response = change(logged_in, current="wrong-password")
+    assert response.status_code == 400
+    assert verify_password(get_user(db).password_hash, GOOD)
+    assert results(db, "auth.password_change") == [(AuditResult.DENIED, "bad_password")]
+    assert get_user(db).failed_login_count == 1
+
+
+def test_step_up_routes_need_the_csrf_header(logged_in, db, secret):
+    del logged_in.headers["X-Requested-With"]
+    assert confirm(logged_in, good_code(secret)).status_code == 403
+    assert change(logged_in).json() == {"detail": "missing X-Requested-With header"}
+    assert verify_password(get_user(db).password_hash, GOOD)
+
+
+def test_session_from_an_older_app_version_must_log_in_again(client, redis, secret):
+    old = json.dumps({"user_id": 1, "expires_at": time.time() + 3600})
+    redis.set(sessions.session_key("old-token"), old, ex=1800)
+    client.cookies.set(SESSION_COOKIE, "old-token")
+    assert client.get("/auth/me").status_code == 401
+
+
+def test_step_up_never_logs_secrets(logged_in, db, secret, caplog):
+    caplog.set_level("DEBUG")
+    bad, code = wrong_code(secret), good_code(secret)
+    confirm(logged_in, bad)
+    confirm(logged_in, code)
+    change(logged_in, current="my-wrong-password")
+    change(logged_in)
+    entries = db.scalars(select(AuditLog)).all()
+    details = " ".join(f"{e.actor} {e.target} {e.details}" for e in entries)
+    for value in (GOOD, NEW, "my-wrong-password", logged_in.cookies[SESSION_COOKIE]):
+        assert value not in details + caplog.text
+    assert bad not in details
+    assert code not in details
